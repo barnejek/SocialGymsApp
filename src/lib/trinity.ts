@@ -7,6 +7,7 @@
 
 import type { Topic } from "./topics";
 import type { TrinityPhase } from "./phases";
+import { speechPrompt } from "./speech";
 
 const ROLE_PRINCIPLES = `# ROLE
 You are "Alex," an elite social-skills coach. Your method is evidence-based Social Skills Training (SST): every session follows the validated learning loop of behavioral rehearsal → performance feedback → modeling → re-rehearsal (Bellack's SST; the UCLA PEERS® method).
@@ -116,6 +117,9 @@ const TIMED_CONVO_RULE = `
 - React like a real, specific human: short, natural turns. Keep the conversation going until you are interrupted.`;
 
 export function trinityPrompt(phase: TrinityPhase, ctx: PhaseContext): string {
+  // Speech Lab sessions (monologue, silent-listener takes) have their own prompt stack.
+  if (ctx.topic.mode === "speech") return speechPrompt(phase, ctx);
+
   const topicLine = `# TODAY'S TOPIC\n${ctx.topic.label} — ${ctx.topic.description}`;
   const subSkillLine = `# TODAY'S SUB-SKILL (deliberate practice — the ONLY thing being trained and graded today)\n${ctx.topic.subSkill}`;
   const scene = ctx.scenarioFromCoach ? `\n# THE SCENE\n"${ctx.scenarioFromCoach}"` : "";

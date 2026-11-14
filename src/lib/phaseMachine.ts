@@ -59,7 +59,8 @@ export const detectGoldenRule = (text: string): boolean =>
 export const extractGoldenRule = (text: string): string | null => {
   const m = text.match(/golden rule is(?: this)?\s*[:,]\s*(.+)/i);
   if (!m) return null;
-  const rule = m[1].trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").trim();
+  // Spoken emphasis sometimes transcribes as *asterisks* — never show them.
+  const rule = m[1].replace(/\*/g, "").trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").trim();
   return rule.length > 0 ? rule : null;
 };
 

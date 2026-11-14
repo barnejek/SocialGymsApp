@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { AudioContext, AudioManager, type AudioBufferQueueSourceNode } from "react-native-audio-api";
 import { Buffer } from "buffer";
+import { normalizeTranscript } from "../lib/speech";
 
 // Native module — unavailable in Expo Go / web. Soft-require so Metro can still bundle.
 let LiveAudioStream: {
@@ -31,7 +32,22 @@ export interface GeminiMessage {
   type: "user_message" | "assistant_message";
   message: { role: string; content: string };
   speaker?: "coach" | "partner" | "self" | "you";
+  /** Already recorded by the caller via takePendingUserTranscript() — skip in message loops. */
+  flushed?: boolean;
   name?: string;
+}
+
+/** Per-connection options (set on connect / every phase reconnect). */
+export interface GeminiSessionOptions {
+  /**
+   * Silent-listener mode for Speech Lab takes. Automatic voice-activity
+   * detection is switched OFF and the app drives manual activities itself
+   * (rotated every 10–20 s to keep transcription healthy), so the model never
+   * audibly takes a turn — a pause for effect is never
+   * "answered" — while input transcription keeps streaming. Any model output
+   * that does arrive is dropped.
+   */
+  listenOnly?: boolean;
 }
 
 const WS_BASE =
@@ -39,6 +55,12 @@ const WS_BASE =
 
 const MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025";
 const MAX_RECONNECTS = 4;
+
+// Listen-only (Speech Lab takes): how often the manual activity is rotated.
+const LISTEN_ROTATE_MIN_MS = 10_000;
+const LISTEN_ROTATE_MAX_MS = 20_000;
+/** No transcript fragment for this long ≈ the speaker is pausing. */
+const LISTEN_ROTATE_QUIET_MS = 600;
 const PLAYBACK_SAMPLE_RATE = 24000;
 /** Extra window after the coach's audio ends before the mic reopens (room reverb). */
 const HALF_DUPLEX_TAIL_MS = 250;
@@ -101,6 +123,7 @@ export function useGeminiLive(apiKey: string) {
   const currentUserTranscriptRef = useRef("");
 
   const lastSystemPromptRef = useRef("");
+  const lastOptionsRef = useRef<GeminiSessionOptions>({});
   const reconnectAttemptsRef = useRef(0);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectRef = useRef<() => void>(() => {});
@@ -236,12 +259,59 @@ export function useGeminiLive(apiKey: string) {
     setIsPlaying(false);
   }, []);
 
+  // ── Listen-only activity rotation ──────────────────────────────────────────
+  // Gemini's input transcription degrades into gibberish once a single
+  // activity runs past ~30 s (verified against the live API, Nov 2026). In
+  // listen-only mode we therefore close and immediately reopen the manual
+  // activity every 10–20 s, preferring a moment when no transcript fragment
+  // has arrived for a beat (= the speaker is pausing). The model's would-be
+  // reply to each closed activity is interrupted by the next activityStart and
+  // dropped client-side, so the user never hears anything.
+  const listenRotateTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastHeardAtRef = useRef(0);
+
+  const stopListenRotation = useCallback(() => {
+    if (listenRotateTimerRef.current) clearInterval(listenRotateTimerRef.current);
+    listenRotateTimerRef.current = null;
+  }, []);
+
+  const startListenRotation = useCallback(
+    (ws: WebSocket) => {
+      stopListenRotation();
+      let lastRotateAt = Date.now();
+      let heardAtRotate = lastHeardAtRef.current;
+      listenRotateTimerRef.current = setInterval(() => {
+        if (ws.readyState !== WebSocket.OPEN || wsRef.current !== ws) {
+          stopListenRotation();
+          return;
+        }
+        const now = Date.now();
+        const since = now - lastRotateAt;
+        const heard = lastHeardAtRef.current !== heardAtRotate;
+        const quietFor = now - lastHeardAtRef.current;
+        if (
+          (heard && since >= LISTEN_ROTATE_MIN_MS && quietFor >= LISTEN_ROTATE_QUIET_MS) ||
+          since >= LISTEN_ROTATE_MAX_MS
+        ) {
+          ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+          ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+          lastRotateAt = now;
+          heardAtRotate = lastHeardAtRef.current;
+        }
+      }, 250);
+    },
+    [stopListenRotation]
+  );
+
   // ── WebSocket ──────────────────────────────────────────────────────────────
 
   const openWs = useCallback(
-    (systemPrompt: string): Promise<WebSocket | null> =>
+    (systemPrompt: string, options: GeminiSessionOptions = {}): Promise<WebSocket | null> =>
       new Promise((resolve) => {
         lastSystemPromptRef.current = systemPrompt;
+        lastOptionsRef.current = options;
+        const listenOnly = options.listenOnly === true;
+        stopListenRotation();
         currentTurnTranscriptRef.current = "";
         currentUserTranscriptRef.current = "";
         pendingTurnFlushRef.current = false;
@@ -265,6 +335,12 @@ export function useGeminiLive(apiKey: string) {
         const settle = (value: WebSocket | null) => {
           if (settled) return;
           settled = true;
+          // Listen-only: open the first manual activity BEFORE any mic frame
+          // reaches this socket (the mic is retargeted after we resolve).
+          if (value && listenOnly && value.readyState === WebSocket.OPEN) {
+            value.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+            startListenRotation(value);
+          }
           resolve(value);
         };
 
@@ -281,11 +357,13 @@ export function useGeminiLive(apiKey: string) {
                   thinkingConfig: { thinkingBudget: 0 },
                 },
                 realtimeInputConfig: {
-                  automaticActivityDetection: {
-                    startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
-                    endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
-                    silenceDurationMs: 500,
-                  },
+                  automaticActivityDetection: listenOnly
+                    ? { disabled: true }
+                    : {
+                      startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+                      endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+                      silenceDurationMs: 500,
+                    },
                 },
                 outputAudioTranscription: {},
                 inputAudioTranscription: {},
@@ -307,6 +385,18 @@ export function useGeminiLive(apiKey: string) {
             reconnectAttemptsRef.current = 0;
             // Explicit setup ack → safe to start streaming mic audio now.
             if (data?.setupComplete) settle(ws);
+
+            // ── Silent-listener take (Speech Lab) ──
+            // Only the user's transcript matters; the model must not be heard.
+            if (listenOnly) {
+              const heard: string = data?.serverContent?.inputTranscription?.text ?? "";
+              if (heard) {
+                lastHeardAtRef.current = Date.now();
+                currentUserTranscriptRef.current += heard;
+                setLastUserMessage(currentUserTranscriptRef.current);
+              }
+              return;
+            }
 
             if (data?.serverContent?.interrupted) {
               flushPlayback();
@@ -331,7 +421,7 @@ export function useGeminiLive(apiKey: string) {
             }
 
             const flushUserTranscript = () => {
-              const t = currentUserTranscriptRef.current.trim();
+              const t = normalizeTranscript(currentUserTranscriptRef.current);
               currentUserTranscriptRef.current = "";
               if (t) {
                 setMessages((prev) => [
@@ -392,7 +482,7 @@ export function useGeminiLive(apiKey: string) {
           setStatus({ value: "disconnected" });
         };
       }),
-    [apiKey, scheduleAudio, flushPlayback, startReveal, stopReveal]
+    [apiKey, scheduleAudio, flushPlayback, startReveal, stopReveal, startListenRotation, stopListenRotation]
   );
 
   // ── Microphone ─────────────────────────────────────────────────────────────
@@ -471,7 +561,15 @@ export function useGeminiLive(apiKey: string) {
     if (destroyedRef.current) return;
     reconnectAttemptsRef.current += 1;
     reconnectingRef.current = true;
-    const ws = await openWs(lastSystemPromptRef.current);
+    // openWs clears the transcript buffer — bank what was heard before the drop.
+    const heard = normalizeTranscript(currentUserTranscriptRef.current);
+    if (heard) {
+      setMessages((prev) => [
+        ...prev,
+        { type: "user_message", message: { role: "user", content: heard } },
+      ]);
+    }
+    const ws = await openWs(lastSystemPromptRef.current, lastOptionsRef.current);
     reconnectingRef.current = false;
     if (!ws) {
       setStatus({ value: "disconnected" });
@@ -488,14 +586,14 @@ export function useGeminiLive(apiKey: string) {
   // ── Public API ─────────────────────────────────────────────────────────────
 
   const connect = useCallback(
-    async (systemPrompt: string) => {
+    async (systemPrompt: string, options: GeminiSessionOptions = {}) => {
       destroyedRef.current = false;
       reconnectAttemptsRef.current = 0;
       setStatus({ value: "connecting" });
       setMessages([]);
       scheduleEndRef.current = 0;
 
-      const ws = await openWs(systemPrompt);
+      const ws = await openWs(systemPrompt, options);
       // Throw instead of returning silently so the session UI can surface the
       // failure (engine error banner) rather than showing a dead coach.
       if (!ws) throw new Error("Gemini Live connection failed");
@@ -506,6 +604,7 @@ export function useGeminiLive(apiKey: string) {
 
   const disconnect = useCallback(() => {
     destroyedRef.current = true;
+    stopListenRotation();
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
     reconnectAttemptsRef.current = 0;
 
@@ -545,11 +644,11 @@ export function useGeminiLive(apiKey: string) {
 
     setStatus({ value: "disconnected" });
     setIsPlaying(false);
-  }, [stopReveal]);
+  }, [stopReveal, stopListenRotation]);
 
   /** Reconnect with a new system prompt (phase transitions). Mic stays open. */
   const updateSystemPrompt = useCallback(
-    async (systemPrompt: string) => {
+    async (systemPrompt: string, options: GeminiSessionOptions = {}) => {
       if (destroyedRef.current) return;
       reconnectingRef.current = true;
       reconnectAttemptsRef.current = 0;
@@ -557,7 +656,7 @@ export function useGeminiLive(apiKey: string) {
       wsRef.current?.close();
       wsRef.current = null;
 
-      const ws = await openWs(systemPrompt);
+      const ws = await openWs(systemPrompt, options);
       reconnectingRef.current = false;
 
       if (!ws) return;
@@ -590,6 +689,27 @@ export function useGeminiLive(apiKey: string) {
     );
   }, []);
 
+  /**
+   * Hand over whatever the user has said that hasn't been flushed yet, and
+   * clear the buffer. Phase transitions call this BEFORE reconnecting: openWs
+   * resets the buffer, which used to drop the user's last words of a round —
+   * and in a listen-only take (no model turns → no flushes) that is the whole
+   * speech. The text is also appended to `messages` flagged `flushed`, so UIs
+   * that render `messages` show it while the caller records it synchronously.
+   */
+  const takePendingUserTranscript = useCallback((): string => {
+    const t = normalizeTranscript(currentUserTranscriptRef.current);
+    currentUserTranscriptRef.current = "";
+    setLastUserMessage(null);
+    if (t) {
+      setMessages((prev) => [
+        ...prev,
+        { type: "user_message", flushed: true, message: { role: "user", content: t } },
+      ]);
+    }
+    return t;
+  }, []);
+
   const mute = useCallback(() => setIsMuted(true), []);
   const unmute = useCallback(() => setIsMuted(false), []);
 
@@ -605,6 +725,7 @@ export function useGeminiLive(apiKey: string) {
     updateSystemPrompt,
     sendText,
     sendContext,
+    takePendingUserTranscript,
     mute,
     unmute,
   };

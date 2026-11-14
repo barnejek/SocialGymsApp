@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, Animated } from 'react-native';
 import { Image } from 'expo-image';
-import { Mic, MicOff, PhoneOff, ArrowRight, CheckCircle2 } from 'lucide-react-native';
+import { Mic, MicOff, PhoneOff, ArrowRight, Check, CheckCircle2 } from 'lucide-react-native';
 import type { CameraView } from 'expo-camera';
 import { EmotionPanel } from './EmotionPanel';
 import type { SessionResult } from './Results';
@@ -27,24 +27,33 @@ import {
   KICKOFF_FINAL,
   KICKOFF_REVERSAL,
   KICKOFF_WRAP_EARLY,
-  advanceOnCap,
-  advanceOnTimerEnd,
-  advanceOnTranscript,
   detectGoldenRule,
   extractGoldenRule,
-  untimedPhaseCapMs,
 } from '../../lib/phaseMachine';
 import {
-  PHASE_LABEL,
-  PHASE_HINT,
   PHASE_ORDER,
-  PHASE_SHORT_LABEL,
   TRINITY_PHASES,
-  isTimedPhase,
-  phaseDurationSec,
   type TrinityPhase,
   type LessonLength,
 } from '../../lib/phases';
+import {
+  TAKE_TAIL_GRACE_MS,
+  chunkTranscript,
+  computeTakeStats,
+  describeSpeechForGrader,
+  isListenOnlyPhase,
+  isSpeechTopic,
+  normalizeTranscript,
+  sessionAdvanceOnCap,
+  sessionAdvanceOnTimerEnd,
+  sessionAdvanceOnTranscript,
+  sessionCapMs,
+  sessionIsTimedPhase,
+  sessionPhaseCopy,
+  sessionPhaseDurationSec,
+  speechPhaseTurn,
+  type SpeechTakeStats,
+} from '../../lib/speech';
 import { fetchGroundedTechnique } from '../../lib/rag';
 import { applyDifficulty, type DifficultyLevel, type Topic } from '../../lib/topics';
 import { COLORS } from '../../constants/colors';
@@ -199,13 +208,80 @@ export const TrinityCoachSession = ({
   const geminiRef = useRef(gemini);
   useEffect(() => { geminiRef.current = gemini; }, [gemini]);
 
+  // ── Speech Lab takes (monologue; the coach is a silent listener) ───────────
+  const speechMode = isSpeechTopic(topic);
+  const copy = sessionPhaseCopy(topic);
+  const takeStartRef = useRef<Partial<Record<TrinityPhase, number>>>({});
+  const takeFirstWordRef = useRef<Partial<Record<TrinityPhase, number>>>({});
+  const takeEndRef = useRef<Partial<Record<TrinityPhase, number>>>({});
+  const takeEndingRef = useRef<Partial<Record<TrinityPhase, boolean>>>({});
+  const takeTextRef = useRef<{ take1: string; take2: string }>({ take1: '', take2: '' });
+  const takeStatsRef = useRef<{ take1: SpeechTakeStats | null; take2: SpeechTakeStats | null }>({
+    take1: null,
+    take2: null,
+  });
+  /** True once the listen-only socket is open — the floor is really the user's. */
+  const [listenReady, setListenReady] = useState(false);
+  const [takeEnding, setTakeEnding] = useState(false);
+
+  // ── Transcript bookkeeping ─────────────────────────────────────────────────
+  const recordUser = useCallback((cur: TrinityPhase, text: string) => {
+    if (cur === 'phase-2-convo-1') attempt1Ref.current.push({ role: 'user', content: text });
+    else if (cur === 'phase-5-convo-2') attempt2Ref.current.push({ role: 'user', content: text });
+  }, []);
+
+  /**
+   * Leave a round cleanly. Banks whatever the user said that Gemini hasn't
+   * flushed yet (the reconnect would drop it), and for a Speech Lab take turns
+   * the raw transcript into grader-sized chunks + measured delivery stats.
+   */
+  const closeRound = useCallback(
+    (leaving: TrinityPhase) => {
+      const tail = geminiRef.current.takePendingUserTranscript();
+      if (tail) recordUser(leaving, tail);
+      if (!isListenOnlyPhase(topicRef.current, leaving)) return;
+
+      const first = leaving === 'phase-2-convo-1';
+      const ref = first ? attempt1Ref : attempt2Ref;
+      const text = normalizeTranscript(
+        ref.current.filter((m) => m.role === 'user').map((m) => m.content).join(' '),
+      );
+      const end = takeEndRef.current[leaving] ?? Date.now();
+      const start = takeFirstWordRef.current[leaving] ?? takeStartRef.current[leaving] ?? end;
+      const stats = text ? computeTakeStats(text, (end - start) / 1000) : null;
+      ref.current = chunkTranscript(text);
+      if (first) {
+        takeTextRef.current.take1 = text;
+        takeStatsRef.current.take1 = stats;
+      } else {
+        takeTextRef.current.take2 = text;
+        takeStatsRef.current.take2 = stats;
+      }
+    },
+    [recordUser],
+  );
+
+  /** What the grader is told the scenario was. */
+  const graderScenario = useCallback(
+    () =>
+      isSpeechTopic(topicRef.current)
+        ? describeSpeechForGrader(topicRef.current, takeStatsRef.current.take1, takeStatsRef.current.take2)
+        : scenarioRef.current,
+    [],
+  );
+
   const advanceTo = useCallback(
     async (next: TrinityPhase, kickoffText?: string) => {
+      closeRound(phaseRef.current);
+      setListenReady(false);
       setPhase(next);
       if (next === 'scoring') return;
+      const speech = isSpeechTopic(topicRef.current);
+      const listenOnly = isListenOnlyPhase(topicRef.current, next);
 
       // RAG checkpoint: piggybacks on the ~1–2s reconnect already spent here.
-      if (next === 'phase-3-feedback-1') {
+      // (Technique cards are conversational — Speech Lab skips retrieval.)
+      if (next === 'phase-3-feedback-1' && !speech) {
         const t = topicRef.current;
         try {
           retrievedRef.current = await fetchGroundedTechnique({
@@ -225,7 +301,11 @@ export const TrinityCoachSession = ({
         withGuardrails(trinityPrompt(next, buildCtx())),
         difficultyRef.current,
       );
-      await geminiRef.current.updateSystemPrompt(systemPrompt);
+      await geminiRef.current.updateSystemPrompt(systemPrompt, { listenOnly });
+      if (listenOnly) {
+        takeStartRef.current[next] = Date.now();
+        setListenReady(true);
+      }
 
       const t1 = () =>
         attempt1Ref.current.map((m) => `${m.role === 'user' ? 'Me' : 'Coach'}: ${m.content}`).join('\n');
@@ -237,7 +317,20 @@ export const TrinityCoachSession = ({
       const read1 = describeCameraRead('the first attempt', attemptSamples('phase-2-convo-1'));
       const read2 = describeCameraRead('the second attempt', attemptSamples('phase-5-convo-2'));
 
-      if (next === 'phase-3-feedback-1') {
+      if (speech) {
+        // Speech Lab: transcripts ride with the app-measured delivery stats.
+        const turn = speechPhaseTurn(next, {
+          topic: topicRef.current,
+          take1: takeTextRef.current.take1,
+          take2: takeTextRef.current.take2,
+          stats1: takeStatsRef.current.take1,
+          stats2: takeStatsRef.current.take2,
+          cameraRead1: read1 ?? '',
+          cameraRead2: read2 ?? '',
+          kickoff: kickoffText,
+        });
+        if (turn) geminiRef.current.sendText(turn);
+      } else if (next === 'phase-3-feedback-1') {
         geminiRef.current.sendText(
           `My first attempt transcript:\n${t1() || '(no transcript)'}${read1 ? `\n\n${read1}` : ''}\n\n${kickoffText ?? KICKOFF_FEEDBACK}`,
         );
@@ -253,7 +346,7 @@ export const TrinityCoachSession = ({
         setTimeout(() => geminiRef.current.sendText(kickoffText), 300);
       }
     },
-    [buildCtx, withGuardrails, attemptSamples],
+    [buildCtx, withGuardrails, attemptSamples, closeRound],
   );
 
   const advanceToRef = useRef(advanceTo);
@@ -281,7 +374,8 @@ export const TrinityCoachSession = ({
   // phase boundaries. Skipped when nothing meaningful moved (saves context).
   const lastWeaveRef = useRef<{ anxiety: number; engagement: number } | null>(null);
   useEffect(() => {
-    if (phase !== 'phase-2-convo-1' && phase !== 'phase-5-convo-2') {
+    // Speech Lab takes are listen-only — there is no counterpart to steer.
+    if ((phase !== 'phase-2-convo-1' && phase !== 'phase-5-convo-2') || isSpeechTopic(topicRef.current)) {
       lastWeaveRef.current = null;
       return;
     }
@@ -311,13 +405,44 @@ export const TrinityCoachSession = ({
     return () => clearInterval(id);
   }, [phase, attemptSamples]);
 
-  const timed = isTimedPhase(phase);
-  const timerDuration = phaseDurationSec(phase, lessonLength);
+  const timed = sessionIsTimedPhase(topic, phase);
+  const timerDuration = sessionPhaseDurationSec(topic, phase, lessonLength);
+
+  /**
+   * End a Speech Lab take (clock ran out, or the user tapped "Finish take").
+   * Holds the socket open for a short grace so the trailing transcription of
+   * the last sentence arrives before the reconnect.
+   */
+  const endTake = useCallback(() => {
+    const p = phaseRef.current;
+    if (!isListenOnlyPhase(topicRef.current, p) || takeEndingRef.current[p]) return;
+    takeEndingRef.current[p] = true;
+    takeEndRef.current[p] = Date.now();
+    setTakeEnding(true);
+    setTimeout(() => {
+      setTakeEnding(false);
+      if (phaseRef.current !== p) return; // session ended meanwhile
+      const a = sessionAdvanceOnTimerEnd(topicRef.current, p);
+      if (a) void advanceToRef.current(a.next, a.kickoff);
+    }, TAKE_TAIL_GRACE_MS);
+  }, []);
 
   const handleTimerEnd = useCallback(() => {
-    const a = advanceOnTimerEnd(phaseRef.current);
+    if (isListenOnlyPhase(topicRef.current, phaseRef.current)) {
+      endTake();
+      return;
+    }
+    const a = sessionAdvanceOnTimerEnd(topicRef.current, phaseRef.current);
     if (a) queueOrAdvance(a.next, a.kickoff);
-  }, [queueOrAdvance]);
+  }, [queueOrAdvance, endTake]);
+
+  // Clock for the take's pace: stamp the first transcribed word (transcription
+  // trails the voice by about a second).
+  useEffect(() => {
+    const p = phaseRef.current;
+    if (!gemini.lastUserMessage || !isListenOnlyPhase(topicRef.current, p)) return;
+    if (takeFirstWordRef.current[p] == null) takeFirstWordRef.current[p] = Date.now() - 1000;
+  }, [gemini.lastUserMessage]);
 
   const timer = useSessionTimer(timerDuration, timed, handleTimerEnd);
 
@@ -398,18 +523,19 @@ export const TrinityCoachSession = ({
     void scoreConversation({
       topicLabel: topicRef.current.label,
       northStar: topicRef.current.northStar,
-      scenario: scenarioRef.current,
+      scenario: graderScenario(),
       attempt1: attempt1Ref.current,
       attempt2: attempt2Ref.current,
       presence: sessionPresence(),
     }).then((result) => {
       earlyScoreRef.current = result;
     }).catch(() => {});
-  }, [phase, skipScoring, sessionPresence]);
+  }, [phase, skipScoring, sessionPresence, graderScenario]);
 
   const finalize = useCallback(async () => {
     if (finalizeRanRef.current) return;
     finalizeRanRef.current = true;
+    closeRound(phaseRef.current); // bank the last words / close an unfinished take
     setPhase('scoring');
 
     // Use cached result if scoring already finished, otherwise await it now.
@@ -420,7 +546,7 @@ export const TrinityCoachSession = ({
         scoring = await scoreConversation({
           topicLabel: topicRef.current.label,
           northStar: topicRef.current.northStar,
-          scenario: scenarioRef.current,
+          scenario: graderScenario(),
           attempt1: attempt1Ref.current,
           attempt2: attempt2Ref.current,
           presence: sessionPresence(),
@@ -435,7 +561,10 @@ export const TrinityCoachSession = ({
     const result: SessionResult = {
       topicLabel: topicRef.current.label,
       topic: topicRef.current,
-      scenario: scenarioRef.current,
+      scenario: isSpeechTopic(topicRef.current)
+        ? topicRef.current.speech?.occasion ?? ''
+        : scenarioRef.current,
+      speech: isSpeechTopic(topicRef.current) ? { ...takeStatsRef.current } : null,
       attempt1: attempt1Ref.current,
       attempt2: attempt2Ref.current,
       scoring: scoring ?? FALLBACK_SCORE,
@@ -450,7 +579,7 @@ export const TrinityCoachSession = ({
     };
     setPendingResult(result);
     setSessionComplete(true);
-  }, [skipScoring, sessionPresence, presenceFor]);
+  }, [skipScoring, sessionPresence, presenceFor, closeRound, graderScenario]);
 
   const lastSeenRef = useRef(0);
   useEffect(() => {
@@ -460,10 +589,9 @@ export const TrinityCoachSession = ({
 
       if (m.type === 'user_message') {
         const text = m.message.content;
-        if (!text) continue;
-        const cur = phaseRef.current;
-        if (cur === 'phase-2-convo-1') attempt1Ref.current.push({ role: 'user', content: text });
-        else if (cur === 'phase-5-convo-2') attempt2Ref.current.push({ role: 'user', content: text });
+        // `flushed` turns were already recorded synchronously by closeRound().
+        if (!text || m.flushed) continue;
+        recordUser(phaseRef.current, text);
       } else if (m.type === 'assistant_message') {
         const text = m.message.content;
         if (!text) continue;
@@ -475,7 +603,7 @@ export const TrinityCoachSession = ({
           scenarioRef.current = text;
         }
 
-        const adv = advanceOnTranscript(cur, text);
+        const adv = sessionAdvanceOnTranscript(topicRef.current, cur, text);
         if (adv && !advanceGuardRef.current[cur]) {
           advanceGuardRef.current[cur] = true;
           if (geminiRef.current.isPlaying) {
@@ -493,15 +621,15 @@ export const TrinityCoachSession = ({
       }
     }
     lastSeenRef.current = msgs.length;
-  }, [gemini.messages, finalize]);
+  }, [gemini.messages, finalize, recordUser]);
 
   useEffect(() => {
-    const capMs = untimedPhaseCapMs(phase, lessonLength);
+    const capMs = sessionCapMs(topicRef.current, phase, lessonLength);
     if (capMs == null) return;
     const capped = phase;
     const id = setTimeout(() => {
       if (advanceGuardRef.current[capped]) return;
-      const a = advanceOnCap(capped);
+      const a = sessionAdvanceOnCap(topicRef.current, capped);
       if (!a) return;
       advanceGuardRef.current[capped] = true;
       if (geminiRef.current.isPlaying) {
@@ -537,6 +665,9 @@ export const TrinityCoachSession = ({
 
   const curOrder = PHASE_ORDER[phase];
   const coachSpeaking = gemini.isPlaying;
+  // Speech Lab take in progress: the coach is silent, the transcript streams live.
+  const inTake = speechMode && isListenOnlyPhase(topic, phase);
+  const liveTakeText = inTake && gemini.lastUserMessage ? normalizeTranscript(gemini.lastUserMessage) : '';
 
   return (
     <View className="flex-1 bg-background pt-3 px-4">
@@ -555,7 +686,7 @@ export const TrinityCoachSession = ({
                   isActive ? 'text-primary' : isPast ? 'text-muted-foreground' : 'text-muted-foreground/30'
                 }`}
               >
-                {PHASE_SHORT_LABEL[p]}
+                {copy.short[p]}
               </Text>
             </View>
           );
@@ -575,7 +706,7 @@ export const TrinityCoachSession = ({
           </View>
           <View className="flex-1">
             <Text className="text-sm font-semibold text-foreground">Trinity Coach</Text>
-            <Text className="text-[11px] text-muted-foreground" numberOfLines={1}>{PHASE_LABEL[phase]}</Text>
+            <Text className="text-[11px] text-muted-foreground" numberOfLines={1}>{copy.label[phase]}</Text>
           </View>
         </View>
         <View className="flex-row items-center gap-2">
@@ -583,6 +714,17 @@ export const TrinityCoachSession = ({
             <View className="rounded-full border border-border bg-muted px-3 py-1">
               <Text className="text-sm font-semibold text-foreground">{timer.formatted}</Text>
             </View>
+          )}
+          {inTake && !sessionComplete && (
+            <TouchableOpacity
+              accessibilityLabel="Finish this take"
+              onPress={endTake}
+              disabled={takeEnding}
+              className={`flex-row items-center rounded-full border border-primary/60 bg-primary/10 px-3 py-1.5 ${takeEnding ? 'opacity-50' : ''}`}
+            >
+              <Check size={13} color={COLORS.primary} />
+              <Text className="text-xs font-semibold text-primary ml-1">Finish</Text>
+            </TouchableOpacity>
           )}
           <TouchableOpacity
             accessibilityLabel={gemini.isMuted ? 'Unmute' : 'Mute'}
@@ -666,9 +808,29 @@ export const TrinityCoachSession = ({
                   </View>
                 </View>
               ) : null}
+              {/* Speech Lab take: the user's words stream in as they speak. */}
+              {liveTakeText ? (
+                <View className="mb-3 items-end">
+                  <Text className="text-[10px] font-semibold mb-1 px-1" style={{ color: SPEAKER_META.you.color }}>
+                    {SPEAKER_META.you.name}
+                  </Text>
+                  <View className="rounded-2xl rounded-br-sm px-4 py-2.5 max-w-[85%] bg-primary opacity-90">
+                    <Text className="text-sm text-primary-foreground">{liveTakeText}</Text>
+                  </View>
+                </View>
+              ) : null}
+              {inTake ? (
+                <Text className="text-[11px] mb-4 px-1" style={{ color: COLORS.engagement }}>
+                  {takeEnding
+                    ? 'Wrapping up your take…'
+                    : listenReady
+                    ? 'Your coach is listening in silence — the floor is yours.'
+                    : 'Opening the floor…'}
+                </Text>
+              ) : null}
             </ScrollView>
             <View className="border-t border-border bg-surface-2 px-4 py-2.5">
-              <Text className="text-[11px] text-muted-foreground" numberOfLines={2}>{PHASE_HINT[phase]}</Text>
+              <Text className="text-[11px] text-muted-foreground" numberOfLines={3}>{copy.hint[phase]}</Text>
             </View>
           </View>
 

@@ -18,8 +18,10 @@ import {
   topics,
   difficultyForMastery,
   type DifficultyLevel,
+  type SpeechBrief,
   type TopicId,
 } from '../../lib/topics';
+import { DEFAULT_SPEECH_BRIEF, isSpeechBriefReady, makeSpeechTopic } from '../../lib/speech';
 import { DEFAULT_LESSON_LENGTH, type LessonLength } from '../../lib/phases';
 import { personaTheme } from '../../constants/themes';
 import { COLORS } from '../../constants/colors';
@@ -44,6 +46,8 @@ const DIFFICULTY_WORD: Record<DifficultyLevel, string> = {
 export default function Index() {
   const [stage, setStage] = useState<Stage>("setup");
   const [topicId, setTopicId] = useState<TopicId | null>(null);
+  // Speech Lab brief survives across sessions so the next section is one tap away.
+  const [speechBrief, setSpeechBrief] = useState<SpeechBrief>(DEFAULT_SPEECH_BRIEF);
   const [lessonLength, setLessonLength] = useState<LessonLength>(DEFAULT_LESSON_LENGTH);
   const [result, setResult] = useState<SessionResult | null>(null);
   const { user, logout } = useAuth();
@@ -145,8 +149,19 @@ export default function Index() {
 
   const handleContinue = () => {
     if (!topicId) return;
+    if (topicId === 'speech' && !isSpeechBriefReady(speechBrief)) return;
     setStage("session");
   };
+
+  // Speech Lab topics are built from the picker brief; everything else is a
+  // catalog topic. Memoized so the session doesn't see a new object per render.
+  const sessionTopic = useMemo(
+    () =>
+      topicId === 'speech'
+        ? makeSpeechTopic(speechBrief)
+        : topics.find((t) => t.id === topicId) ?? null,
+    [topicId, speechBrief],
+  );
 
   const backToSetup = () => {
     setResult(null);
@@ -231,6 +246,8 @@ export default function Index() {
               <ScenarioPicker
                 selected={topicId}
                 onSelect={setTopicId}
+                speechBrief={speechBrief}
+                onSpeechBriefChange={setSpeechBrief}
                 length={lessonLength}
                 onLengthChange={setLessonLength}
                 onContinue={handleContinue}
@@ -260,10 +277,10 @@ export default function Index() {
 
       {/* ── Session: fixed full-height, NOT inside a ScrollView so the progress
            bar + avatar header stay pinned and the transcript scrolls internally. */}
-      {stage === "session" && topicId && (
+      {stage === "session" && sessionTopic && (
         <View className="flex-1">
           <TrinityCoachSession
-            topic={topics.find((t) => t.id === topicId)!}
+            topic={sessionTopic}
             lessonLength={lessonLength}
             active={stage === "session"}
             cameraGranted={cameraGranted}

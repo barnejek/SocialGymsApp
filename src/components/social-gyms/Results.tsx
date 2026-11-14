@@ -4,6 +4,7 @@ import { TrendingUp, TrendingDown, Minus, RefreshCw, Quote } from 'lucide-react-
 import type { ChatMessage, ScoreResult } from '../../lib/chat';
 import type { PresenceRead } from '../../lib/emotion';
 import type { Topic } from '../../lib/topics';
+import { SPEECH_DIMENSION_LABELS, formatClock, paceVerdict, type SpeechTakeStats } from '../../lib/speech';
 import { COLORS } from '../../constants/colors';
 
 export interface SessionResult {
@@ -19,6 +20,8 @@ export interface SessionResult {
   /** Camera presence averaged per attempt — null when the camera was off. */
   presenceByAttempt?: { attempt1: PresenceRead | null; attempt2: PresenceRead | null };
   goldenRule: string;
+  /** Speech Lab only: measured delivery stats per take (pace, fillers, time). */
+  speech?: { take1: SpeechTakeStats | null; take2: SpeechTakeStats | null } | null;
 }
 
 interface Props {
@@ -82,9 +85,9 @@ const GrowBar = ({ value, color, faded = false }: { value: number; color: string
 };
 
 const DimensionCompare = ({
-  label, color, before, after,
+  label, color, before, after, attemptWord = 'Attempt',
 }: {
-  label: string; color: string; before: number; after: number;
+  label: string; color: string; before: number; after: number; attemptWord?: string;
 }) => {
   const a1 = useCountUp(before);
   const a2 = useCountUp(after);
@@ -96,12 +99,12 @@ const DimensionCompare = ({
       </View>
 
       <View className="flex-row items-center mb-1.5">
-        <Text className="text-[10px] uppercase text-muted-foreground w-16">Attempt 1</Text>
+        <Text className="text-[10px] uppercase text-muted-foreground w-16">{attemptWord} 1</Text>
         <View className="flex-1 mx-2"><GrowBar value={before} color={color} faded /></View>
         <Text className="text-xs tabular-nums text-muted-foreground w-8 text-right">{a1}</Text>
       </View>
       <View className="flex-row items-center">
-        <Text className="text-[10px] uppercase text-muted-foreground w-16">Attempt 2</Text>
+        <Text className="text-[10px] uppercase text-muted-foreground w-16">{attemptWord} 2</Text>
         <View className="flex-1 mx-2"><GrowBar value={after} color={color} /></View>
         <Text className="text-xs font-semibold tabular-nums w-8 text-right" style={{ color }}>{a2}</Text>
       </View>
@@ -138,8 +141,29 @@ const CameraRow = ({
   </View>
 );
 
+/** Speech Lab: one measured delivery stat, take 1 vs take 2. */
+const SpeechStat = ({ label, t1, t2, note }: { label: string; t1: string; t2: string; note?: string }) => (
+  <View className="rounded-2xl border border-border bg-surface-2 p-4 mb-3">
+    <Text className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</Text>
+    <View className="flex-row items-baseline mt-2">
+      <Text className="text-base tabular-nums text-muted-foreground">{t1}</Text>
+      <Text className="text-muted-foreground mx-2">→</Text>
+      <Text className="text-2xl font-bold tabular-nums text-foreground">{t2}</Text>
+    </View>
+    {note ? <Text className="text-xs text-muted-foreground leading-relaxed mt-1.5">{note}</Text> : null}
+  </View>
+);
+
+const fillerNote = (st: SpeechTakeStats | null) =>
+  !st || st.fillers === 0
+    ? 'No filler words caught in take 2.'
+    : `Take 2: ${st.topFillers.map((f) => `“${f.word}” ×${f.count}`).join(', ')}`;
+
 export const Results = ({ result, onTryAnother }: Props) => {
   const s = result.scoring;
+  const speech = result.speech ?? null;
+  const isSpeech = result.topic.mode === 'speech';
+  const attemptWord = isSpeech ? 'Take' : 'Attempt';
   const overall1 = Math.round((s.attempt1.engagement + s.attempt1.comfort + s.attempt1.openness) / 3);
   const overall2 = Math.round((s.attempt2.engagement + s.attempt2.comfort + s.attempt2.openness) / 3);
   const finalScore = useCountUp(overall2, 1100);
@@ -157,22 +181,58 @@ export const Results = ({ result, onTryAnother }: Props) => {
 
       {/* Final score */}
       <View className="rounded-3xl border border-border bg-surface p-7 items-center mb-5">
-        <Text className="text-[10px] uppercase tracking-wider text-muted-foreground mb-2">Social fitness score</Text>
+        <Text className="text-[10px] uppercase tracking-wider text-muted-foreground mb-2">{isSpeech ? 'Speech score' : 'Social fitness score'}</Text>
         <Text className="text-6xl font-bold text-primary tabular-nums">{finalScore}</Text>
         <Text className="text-xs text-muted-foreground">out of 100</Text>
         <View className="flex-row items-center gap-2 mt-3">
-          <Text className="text-xs text-muted-foreground">Attempt 1 → 2</Text>
+          <Text className="text-xs text-muted-foreground">{attemptWord} 1 → 2</Text>
           <Delta from={overall1} to={overall2} />
         </View>
         <Text className="text-sm text-foreground/90 text-center mt-3 max-w-[18rem]">{band(overall2)}</Text>
       </View>
 
+      {/* Speech Lab — measured delivery, take 1 vs take 2 */}
+      {isSpeech && speech && (speech.take1 || speech.take2) && (
+        <View className="rounded-3xl border border-border bg-surface p-5 mb-5">
+          <Text className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1.5">Your delivery, measured</Text>
+          <Text className="text-xs text-muted-foreground leading-relaxed mb-4">
+            Counted from the live transcript and the clock — take 1 → take 2. Filler counts are approximate.
+          </Text>
+          <SpeechStat
+            label="Pace (words / min)"
+            t1={speech.take1?.wpm ? String(speech.take1.wpm) : '—'}
+            t2={speech.take2?.wpm ? String(speech.take2.wpm) : '—'}
+            note={
+              speech.take2?.wpm
+                ? `Take 2 was ${paceVerdict(speech.take2.wpm)}. A comfortable stage pace is roughly 130–165.`
+                : 'Too short to measure a pace.'
+            }
+          />
+          <SpeechStat
+            label="Filler words"
+            t1={speech.take1 ? String(speech.take1.fillers) : '—'}
+            t2={speech.take2 ? String(speech.take2.fillers) : '—'}
+            note={fillerNote(speech.take2)}
+          />
+          <SpeechStat
+            label="Time on your feet"
+            t1={speech.take1 ? formatClock(speech.take1.speakingSec) : '—'}
+            t2={speech.take2 ? formatClock(speech.take2.speakingSec) : '—'}
+            note={
+              result.topic.speech
+                ? `Of ${formatClock(result.topic.speech.takeSec)} allowed per take · ${speech.take2?.words ?? 0} words in take 2.`
+                : undefined
+            }
+          />
+        </View>
+      )}
+
       {/* Per-dimension before/after */}
       <View className="rounded-3xl border border-border bg-surface p-5 mb-5">
         <Text className="text-[10px] uppercase tracking-wider text-muted-foreground mb-4">Where you grew</Text>
-        <DimensionCompare label="Engagement" color={DIM_COLORS.engagement} before={s.attempt1.engagement} after={s.attempt2.engagement} />
-        <DimensionCompare label="Comfort" color={DIM_COLORS.comfort} before={s.attempt1.comfort} after={s.attempt2.comfort} />
-        <DimensionCompare label="Openness" color={DIM_COLORS.openness} before={s.attempt1.openness} after={s.attempt2.openness} />
+        <DimensionCompare label={isSpeech ? SPEECH_DIMENSION_LABELS.engagement : 'Engagement'} attemptWord={attemptWord} color={DIM_COLORS.engagement} before={s.attempt1.engagement} after={s.attempt2.engagement} />
+        <DimensionCompare label={isSpeech ? SPEECH_DIMENSION_LABELS.comfort : 'Comfort'} attemptWord={attemptWord} color={DIM_COLORS.comfort} before={s.attempt1.comfort} after={s.attempt2.comfort} />
+        <DimensionCompare label={isSpeech ? SPEECH_DIMENSION_LABELS.openness : 'Openness'} attemptWord={attemptWord} color={DIM_COLORS.openness} before={s.attempt1.openness} after={s.attempt2.openness} />
       </View>
 
       {/* What the camera saw — live face analysis, averaged per attempt */}
@@ -180,8 +240,9 @@ export const Results = ({ result, onTryAnother }: Props) => {
         <View className="rounded-3xl border border-border bg-surface p-5 mb-5">
           <Text className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1.5">What the camera saw</Text>
           <Text className="text-xs text-muted-foreground leading-relaxed mb-4">
-            Averaged live from your face during each attempt. Your coach used this read
-            to adjust the scene in real time, and it fed into your score.
+            {isSpeech
+              ? 'Averaged live from your face during each take. Your coach used this read in the feedback, and it fed into your score.'
+              : 'Averaged live from your face during each attempt. Your coach used this read to adjust the scene in real time, and it fed into your score.'}
           </Text>
           <CameraRow label="Engagement" color={DIM_COLORS.engagement} a1={cam1?.engagement ?? null} a2={cam2?.engagement ?? null} />
           <CameraRow label="Comfort" color={DIM_COLORS.comfort} a1={cam1?.comfort ?? null} a2={cam2?.comfort ?? null} />
@@ -210,7 +271,7 @@ export const Results = ({ result, onTryAnother }: Props) => {
         accessibilityLabel="Try another topic"
       >
         <RefreshCw size={16} color={COLORS.primaryForeground} />
-        <Text className="text-primary-foreground font-bold ml-2">Try another scenario</Text>
+        <Text className="text-primary-foreground font-bold ml-2">{isSpeech ? 'Rehearse another section' : 'Try another scenario'}</Text>
       </TouchableOpacity>
     </ScrollView>
   );

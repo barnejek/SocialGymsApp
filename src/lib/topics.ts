@@ -44,7 +44,28 @@ export type TopicId =
   | "constructive-feedback"
   | "iep-meeting"
   // free-text
-  | "custom";
+  | "custom"
+  // Speech Lab — built at session start from the picker brief (lib/speech.ts)
+  | "speech";
+
+// ── Speech Lab ───────────────────────────────────────────────────────────────
+// A speech topic runs the same 6-phase clock as a monologue: the coach is a
+// silent listener during the two takes. Sections, prompts and the phase
+// wrappers live in lib/speech.ts; only the types sit here (no import cycle).
+
+export type SpeechSectionId = "opening" | "core" | "closing" | "full" | "qa";
+
+export interface SpeechBrief {
+  section: SpeechSectionId;
+  /** Occasion + audience in the user's words ("keynote, 500 people, sales kickoff"). */
+  occasion: string;
+  /** Optional script or notes for the section being rehearsed. */
+  script?: string;
+  /** Time limit per take, in seconds. */
+  takeSec: number;
+  /** Days until the real speech — shapes the rehearsal homework. */
+  daysUntil?: number | null;
+}
 
 export interface Topic {
   id: TopicId;
@@ -60,6 +81,10 @@ export interface Topic {
   northStar: string;
   /** The ONE observable behavior trained this session (deliberate practice). */
   subSkill: string;
+  /** "speech" = monologue session (silent-listener takes). Absent = dialogue. */
+  mode?: "speech";
+  /** Present when mode is "speech". */
+  speech?: SpeechBrief;
 }
 
 export const topics: Topic[] = [
