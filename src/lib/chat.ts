@@ -2,6 +2,8 @@
 // mobile project. We log instead; swap in a native toast (e.g. burnt or
 // react-native-toast-message) when this client goes live.
 
+import { sessionGrant } from "./voiceAccess";
+
 const toast = {
   error: (msg: string) => console.warn("[SocialGyms]", msg),
 };
@@ -55,7 +57,7 @@ export async function scoreConversation(input: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${SUPABASE_KEY}`
       },
-      body: JSON.stringify(input),
+      body: JSON.stringify({ ...input, grant: sessionGrant() }),
     });
     if (!resp.ok) {
       if (resp.status === 429) toast.error("Coach is busy — try again in a moment.");

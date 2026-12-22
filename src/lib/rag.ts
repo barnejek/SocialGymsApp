@@ -10,6 +10,7 @@
 
 import type { ChatMessage } from "./chat";
 import type { RetrievedContext, TechniqueCard } from "./trinity";
+import { sessionGrant } from "./voiceAccess";
 
 const BASE = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const ANON =
@@ -27,7 +28,7 @@ export interface RetrieveContextResult extends RetrievedContext {
   gapTags?: string[];
 }
 
-async function postJson<T>(path: string, body: unknown): Promise<T | null> {
+async function postJson<T>(path: string, body: object): Promise<T | null> {
   if (!BASE || !ANON) {
     console.warn("[rag] Supabase env missing — skipping", path);
     return null;
@@ -39,7 +40,7 @@ async function postJson<T>(path: string, body: unknown): Promise<T | null> {
         "Content-Type": "application/json",
         Authorization: `Bearer ${ANON}`,
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...body, grant: sessionGrant() }),
     });
     if (!resp.ok) {
       console.warn(`[rag] ${path} failed:`, resp.status, await resp.text());

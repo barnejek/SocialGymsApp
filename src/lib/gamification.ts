@@ -11,6 +11,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database, Tables } from "../types/supabase";
 import { authStorage, envSupabaseAnonKey, envSupabaseUrl } from "./supabaseStorage";
+import { sessionGrant } from "./voiceAccess";
 
 // Project coordinates come from the platform env (.env: VITE_SUPABASE_URL on
 // web, EXPO_PUBLIC_SUPABASE_URL on mobile — resolved in ./supabaseStorage) and
@@ -221,7 +222,7 @@ export async function completeSession(
   await ensureSignedIn();
   const supabase = getSupabase();
   const { data, error } = await supabase.functions.invoke("complete-session", {
-    body: input,
+    body: { ...input, grant: sessionGrant() },
   });
   if (error) throw new Error(`complete-session failed: ${error.message}`);
   if (!data?.rewards) throw new Error("complete-session returned no rewards payload");

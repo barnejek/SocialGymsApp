@@ -8,6 +8,7 @@ import { useQuickRep } from '../../hooks/useQuickRep';
 import { clipQuote, quickContent } from '../../lib/quickRep';
 import type { Situation } from '../../lib/share';
 import { track } from '../../lib/track';
+import { REFUSAL_TEXT } from '../../lib/voiceAccess';
 import { MicBlocked } from './MicBlocked';
 import { Quote } from './Quote';
 
@@ -18,7 +19,6 @@ interface Props {
   onOther: () => void;
 }
 
-const GEMINI_API_KEY = process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const ALEX = require('../../../assets/images/alex-avatar.jpg');
 
@@ -58,11 +58,12 @@ const ListeningRing = ({ levelRef }: { levelRef: React.RefObject<number> }) => {
 
 /** One line, one change, the same line again (mirror of the web QuickRep). */
 export const QuickRep = ({ situation, onFull, onOther }: Props) => {
-  const rep = useQuickRep(GEMINI_API_KEY, situation);
+  const rep = useQuickRep(situation);
   const content = quickContent(situation);
   const [asking, setAsking] = useState(false);
   const [micBlocked, setMicBlocked] = useState(false);
   const { stage } = rep;
+  const refused = stage === 'failed' && rep.refusal ? REFUSAL_TEXT[rep.refusal] : null;
 
   const slug = situation.slug;
   useEffect(() => { track('quick_open', slug); }, [slug]);
@@ -229,15 +230,17 @@ export const QuickRep = ({ situation, onFull, onOther }: Props) => {
       {(stage === 'unheard' || stage === 'failed') && (
         <>
           <Text className="text-3xl font-bold text-foreground">
-            {stage === 'unheard' ? "We didn't hear you" : 'The connection dropped'}
+            {refused ? refused.title : stage === 'unheard' ? "We didn't hear you" : 'The connection dropped'}
           </Text>
           <Text className="mb-7 mt-3 text-base leading-relaxed text-muted-foreground">
-            {stage === 'unheard'
+            {refused
+              ? refused.body
+              : stage === 'unheard'
               ? "Check that your headset isn't muted and no other app is using the microphone, then say it a little louder."
               : 'Nothing you did. It usually works on the second go.'}
           </Text>
           {micBlocked && <View className="mb-6"><MicBlocked /></View>}
-          {button('Try again', () => { void withMic(rep.retry); })}
+          {!refused && button('Try again', () => { void withMic(rep.retry); })}
           <View className="mt-3"><TextButton label="Different situation" onPress={other} /></View>
         </>
       )}

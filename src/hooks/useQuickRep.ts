@@ -22,8 +22,8 @@ import type { Situation } from "../lib/share";
 
 const CONNECT_TIMEOUT_MS = 12_000;
 
-export function useQuickRep(apiKey: string, situation: Situation) {
-  const live = useGeminiLive(apiKey);
+export function useQuickRep(situation: Situation) {
+  const live = useGeminiLive("quick");
   const [stage, setStage] = useState<QuickStage>("ready");
   const [first, setFirst] = useState<string | null>(null);
   const [second, setSecond] = useState<string | null>(null);
@@ -167,6 +167,8 @@ export function useQuickRep(apiKey: string, situation: Situation) {
 
   return {
     stage, first, second, advice, verdict,
+    /** Why we were turned away, when it was the session limits. */
+    refusal: live.refusal,
     /** What Alex is saying right now, in step with the voice. */
     caption: live.liveAssistantText,
     micLevelRef: live.micLevelRef,

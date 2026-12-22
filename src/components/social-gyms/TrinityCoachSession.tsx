@@ -6,6 +6,7 @@ import { EmotionPanel } from './EmotionPanel';
 import type { SessionResult } from './Results';
 import type { FaceTrackerBridgeHandle } from '../FaceTrackerBridge';
 import { useFaceCapture } from '../../hooks/useFaceCapture';
+import { REFUSAL_TEXT } from '../../lib/voiceAccess';
 import { useGeminiLive } from '../../hooks/useGeminiLive';
 import { useSessionTimer } from '../../hooks/useSessionTimer';
 import {
@@ -71,7 +72,6 @@ import { MIC_NUDGE_TEXT, micNudge, type MicNudge } from '../../lib/micLevel';
 
 // No dummy fallback: a missing key must be visible, not silently produce a
 // dead WebSocket.
-const GEMINI_API_KEY = process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '';
 
 /** How long "Listening" holds after the last sound, so it doesn't flicker between words. */
 const USER_SPEAKING_MS = 1_800;
@@ -113,7 +113,7 @@ export const TrinityCoachSession = ({
   skipScoring = false,
 }: Props) => {
   const { user } = useAuth();
-  const gemini = useGeminiLive(GEMINI_API_KEY);
+  const gemini = useGeminiLive('session');
 
   const [phase, setPhase] = useState<TrinityPhase>('phase-1-setup');
   const phaseRef = useRef(phase);
@@ -484,13 +484,6 @@ export const TrinityCoachSession = ({
     if (!active || startedRef.current) return;
     startedRef.current = true;
 
-    if (!GEMINI_API_KEY) {
-      setEngineError(
-        'No Gemini API key configured — the live coach can’t connect. Set EXPO_PUBLIC_GEMINI_API_KEY in .env and restart.',
-      );
-      return;
-    }
-
     (async () => {
       try {
         await geminiRef.current.connect(
@@ -851,7 +844,19 @@ export const TrinityCoachSession = ({
           />
         ) : undefined}
       >
-        {engineError ? (
+        {engineError && gemini.refusal ? (
+          <View accessibilityLiveRegion="assertive" className="rounded-2xl border border-border bg-surface p-4">
+            <Text className="text-sm font-semibold text-foreground">{REFUSAL_TEXT[gemini.refusal].title}</Text>
+            <Text className="mt-1 text-sm leading-relaxed text-muted-foreground">{REFUSAL_TEXT[gemini.refusal].body}</Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              onPress={onLeave}
+              className="mt-3 h-11 justify-center self-start rounded-full border border-border px-5"
+            >
+              <Text className="text-sm font-semibold text-foreground">Back</Text>
+            </TouchableOpacity>
+          </View>
+        ) : engineError ? (
           <View accessibilityLiveRegion="assertive" className="rounded-2xl border border-destructive/50 bg-destructive/10 p-4">
             <Text className="text-sm leading-relaxed text-foreground">{engineError}</Text>
             <View className="mt-3 flex-row gap-2">

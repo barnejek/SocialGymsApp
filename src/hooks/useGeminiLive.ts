@@ -12,6 +12,7 @@ import { Buffer } from "buffer";
 import { createVoiceGate, meterLevel } from "../lib/micLevel";
 import { closeMicStream, measureFrame, openMicStream } from "../lib/micStream";
 import { normalizeTranscript } from "../lib/speech";
+import { isUsable, requestVoiceAccess, type VoiceAccess, type VoiceKind, type VoiceRefusal } from "../lib/voiceAccess";
 
 export type GeminiLiveStatus = "disconnected" | "connecting" | "connected";
 
@@ -38,7 +39,7 @@ export interface GeminiSessionOptions {
 }
 
 const WS_BASE =
-  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained";
 
 const MODEL = "models/gemini-2.5-flash-native-audio-preview-12-2025";
 const MAX_RECONNECTS = 4;
@@ -76,7 +77,8 @@ function decodePcm16ToFloat32(b64: string): Float32Array {
 /** Connecting or open: a newer request already owns the connection. */
 const socketAlive = (ws: WebSocket | null) => ws != null && ws.readyState <= WebSocket.OPEN;
 
-export function useGeminiLive(apiKey: string) {
+/** `kind` decides which allowance the session counts against (see lib/voiceAccess.ts). */
+export function useGeminiLive(kind: VoiceKind) {
   const [status, setStatus] = useState<{ value: GeminiLiveStatus }>({ value: "disconnected" });
   const [messages, setMessages] = useState<GeminiMessage[]>([]);
   const [isMuted, setIsMuted] = useState(false);
@@ -126,6 +128,13 @@ export function useGeminiLive(apiKey: string) {
   const reconnectRef = useRef<() => void>(() => {});
   /** Schedules the next reconnect, or gives up and reports "disconnected". */
   const recoverRef = useRef<(code?: number) => void>(() => {});
+  /** Our short-lived pass to Gemini, reused by every reconnect until it runs out. */
+  const accessRef = useRef<VoiceAccess | null>(null);
+  /** Turned away by the session limits. Retrying can't help, so nothing does. */
+  const refusedRef = useRef(false);
+  const [refusal, setRefusal] = useState<Exclude<VoiceRefusal, "unavailable"> | null>(null);
+  /** Bumped by every openWs() and disconnect(): a pass that arrives late opens nothing. */
+  const openSeqRef = useRef(0);
   /** A turn that had no open socket to go to; sent as soon as one opens. */
   const pendingTextRef = useRef<string | null>(null);
 
@@ -307,10 +316,26 @@ export function useGeminiLive(apiKey: string) {
   // ── WebSocket ──────────────────────────────────────────────────────────────
 
   const openWs = useCallback(
-    (systemPrompt: string, options: GeminiSessionOptions = {}): Promise<WebSocket | null> =>
-      new Promise((resolve) => {
-        lastSystemPromptRef.current = systemPrompt;
-        lastOptionsRef.current = options;
+    async (systemPrompt: string, options: GeminiSessionOptions = {}): Promise<WebSocket | null> => {
+      lastSystemPromptRef.current = systemPrompt;
+      lastOptionsRef.current = options;
+      const seq = ++openSeqRef.current;
+      if (!isUsable(accessRef.current, kind)) {
+        const got = await requestVoiceAccess(kind);
+        if (seq !== openSeqRef.current) return null;
+        if (typeof got === "string") {
+          accessRef.current = null;
+          if (got !== "unavailable") { refusedRef.current = true; setRefusal(got); }
+          // reconnect() and updateSystemPrompt() handle a null themselves; connect() doesn't.
+          if (!reconnectingRef.current) recoverRef.current();
+          return null;
+        }
+        accessRef.current = got;
+      }
+      const access = accessRef.current;
+      if (!access) return null;
+      access.left -= 1;
+      return new Promise((resolve) => {
         const listenOnly = options.listenOnly === true;
         stopListenRotation();
         currentTurnTranscriptRef.current = "";
@@ -319,7 +344,7 @@ export function useGeminiLive(apiKey: string) {
         stopReveal();
         setLiveAssistantText("");
 
-        const ws = new WebSocket(`${WS_BASE}?key=${apiKey}`);
+        const ws = new WebSocket(`${WS_BASE}?access_token=${encodeURIComponent(access.token)}`);
         // Gemini wraps its JSON in BINARY WebSocket frames. Without this, RN
         // delivers them as Blob objects; the old `String(evt.data)` coercion
         // produced "[object Blob]", JSON.parse threw, and EVERY server message
@@ -476,8 +501,9 @@ export function useGeminiLive(apiKey: string) {
           if (evt.code === 1000) setStatus({ value: "disconnected" });
           else recoverRef.current(evt.code);
         };
-      }),
-    [apiKey, scheduleAudio, flushPlayback, startReveal, stopReveal, startListenRotation, stopListenRotation]
+      });
+    },
+    [kind, scheduleAudio, flushPlayback, startReveal, stopReveal, startListenRotation, stopListenRotation]
   );
 
   // ── Microphone ─────────────────────────────────────────────────────────────
@@ -542,6 +568,9 @@ export function useGeminiLive(apiKey: string) {
   }, [openWs, retargetMic, setupMic]);
 
   const recover = useCallback((code?: number) => {
+    if (refusedRef.current) { setStatus({ value: "disconnected" }); return; }
+    // The pass itself may be the problem (expired, used up): try a fresh one.
+    if (reconnectAttemptsRef.current >= 2) accessRef.current = null;
     if (reconnectAttemptsRef.current >= MAX_RECONNECTS) {
       console.warn(`[useGeminiLive] connection lost (code ${code ?? "none"}); out of retries`);
       setStatus({ value: "disconnected" });
@@ -564,6 +593,8 @@ export function useGeminiLive(apiKey: string) {
     async (systemPrompt: string, options: GeminiSessionOptions = {}) => {
       destroyedRef.current = false;
       reconnectAttemptsRef.current = 0;
+      refusedRef.current = false;
+      setRefusal(null);
       setStatus({ value: "connecting" });
       setMessages([]);
       scheduleEndRef.current = 0;
@@ -579,6 +610,7 @@ export function useGeminiLive(apiKey: string) {
 
   const disconnect = useCallback(() => {
     destroyedRef.current = true;
+    openSeqRef.current += 1;
     stopListenRotation();
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
     reconnectAttemptsRef.current = 0;
@@ -643,6 +675,8 @@ export function useGeminiLive(apiKey: string) {
   const retryConnection = useCallback(() => {
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
     reconnectAttemptsRef.current = 0;
+    refusedRef.current = false;
+    setRefusal(null);
     void reconnectRef.current();
   }, []);
 
@@ -717,6 +751,8 @@ export function useGeminiLive(apiKey: string) {
 
   return {
     status,
+    /** Set when the session limits turned us away; null for ordinary connection trouble. */
+    refusal,
     messages,
     isMuted,
     isPlaying,
