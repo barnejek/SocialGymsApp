@@ -62,8 +62,8 @@ Situation: ${s.title}. ${sceneOf(quickContent(s))}
 
 What they said: "${words}"
 
-Say exactly two short sentences, then the closing line. Under 40 words in total.
-1. Quote two to six of their own words and say what those words do to the listener.
+Speak to them directly, as "you". Say exactly two short sentences, then the closing line. Under 40 words in total.
+1. Start with two to six of their own words, quoted exactly, and say what those words do to the listener.
 2. Give ONE change for the next try: something to say, add, cut or say first. Don't write the line for them. If the line already works, say what worked in 1 and make 2 a small step up; never tell them to drop something that helped. The change is always about WHICH words to say, never how to say them (no pauses, no pace).
 Closing line, word for word: "Now say it again."
 
@@ -76,11 +76,11 @@ Situation: ${s.title}. ${sceneOf(quickContent(s))}
 First try: "${first}"
 Second try: "${second}"
 
-Say one or two short sentences, under 30 words. Name the one thing that changed between the tries and what it does for the listener.
+Speak to them directly, as "you". Say one or two short sentences, under 30 words, like a coach across the table, not a report. Name the one thing that changed between the tries and what it does for the listener.
 Only claim a change you can point to in both quotes. Be honest: if it didn't get better, say so kindly and name the one thing to change. Don't ask a question and don't mention what comes next.
 ${RULES}`;
 
-export const QUICK_KICKOFF = "Go ahead, tell me.";
+export const QUICK_KICKOFF = "That was my line. What do you think?";
 
 export const QUICK_STATUS: Record<QuickStage, string> = {
   ready: "",
