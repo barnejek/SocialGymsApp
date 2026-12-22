@@ -124,13 +124,29 @@ export const callState = (s: {
   return { label: "One moment", tone: "wait" };
 };
 
-/** The end of what's being said, cut at a word, for a caption of a few lines. */
-export const captionTail = (text: string, max = 130): string => {
-  const t = text.replace(/\s+/g, " ").trim();
-  if (t.length <= max) return t;
-  const cut = t.slice(t.length - max);
-  // Prefer starting at a sentence, if one begins early enough to keep most of the line.
-  const sentence = cut.search(/[.!?]\s+\S/);
-  if (sentence >= 0 && sentence < max * 0.5) return cut.slice(sentence + 1).trim();
-  return `… ${cut.slice(cut.indexOf(" ") + 1)}`;
+/**
+ * The part of a turn to show as a caption, a few lines at a time. Works like
+ * subtitles: a page fills up word by word, then a new one starts. A page never
+ * loses words from its beginning, so what someone is reading doesn't move.
+ */
+export const captionPage = (text: string, max = 130): string => {
+  let page = "";
+  for (const word of text.split(/\s+/)) {
+    if (!word) continue;
+    const full = page.length + 1 + word.length > max;
+    // A sentence that ended well into the page is a good place to turn it.
+    const sentenceDone = page.length >= max * 0.5 && /[.!?]["”’']?$/.test(page);
+    page = !page || full || sentenceDone ? word : `${page} ${word}`;
+  }
+  return page;
+};
+
+/** How much of a turn to show at this point of its audio: whole words only, never a growing one. */
+export const revealWords = (full: string, frac: number): string => {
+  if (frac >= 1) return full;
+  const at = Math.ceil(full.length * Math.max(0, frac));
+  if (at === 0) return "";
+  // The word being said, if it has arrived in full; otherwise up to the one before.
+  const next = full.indexOf(" ", at);
+  return full.slice(0, next >= 0 ? next : Math.max(0, full.lastIndexOf(" ", at)));
 };

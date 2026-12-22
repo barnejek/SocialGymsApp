@@ -179,7 +179,7 @@ export const QuickRep = ({ situation, onFull, onOther }: Props) => {
           ) : null}
           <Text
             accessibilityLiveRegion="polite"
-            className={`mt-5 text-center text-xl leading-snug ${rep.caption || rep.advice ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
+            className={`mt-5 w-full text-xl leading-snug ${rep.caption || rep.advice ? 'font-medium text-foreground' : 'text-center text-muted-foreground'}`}
           >
             {rep.caption || rep.advice || 'Alex is thinking about what you said…'}
           </Text>

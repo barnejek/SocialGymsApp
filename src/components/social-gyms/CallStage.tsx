@@ -33,6 +33,8 @@ interface Props {
   clock: string | null;
   lowTime: boolean;
   caption: string;
+  /** Alex's words, revealed as he says them: lined up on the left, so nothing shifts. */
+  captionSpoken: boolean;
   /** Live input level, 0–1, driven outside React. */
   level: Animated.Value;
   transcript: TranscriptLine[];
@@ -111,7 +113,7 @@ const Control = ({
 );
 
 export const CallStage = ({
-  name, inCharacter, state, card, timeLeft, clock, lowTime, caption, level, transcript, phaseLabel,
+  name, inCharacter, state, card, timeLeft, clock, lowTime, caption, captionSpoken, level, transcript, phaseLabel,
   isMuted, onToggleMute, onEnd, canEnd, onFinishTake, finishing = false, children, camera, calm = false,
 }: Props) => {
   // Icons and SVG can't read the theme's CSS variables, and the child theme is light.
@@ -170,8 +172,8 @@ export const CallStage = ({
           <Text className={`mt-6 text-sm font-medium ${inCharacter ? 'text-foreground' : 'text-muted-foreground'}`}>{name}</Text>
           <Text className={`mt-1 text-center text-3xl font-bold ${TONE[state.tone]}`}>{state.label}</Text>
           {/* Fixed height: the screen must not jump while someone is talking. */}
-          <View style={{ height: 84 }} className="mt-4 max-w-md px-2">
-            <Text numberOfLines={3} className="text-center text-lg leading-7 text-foreground">{caption}</Text>
+          <View style={{ height: 84 }} className="mt-4 w-full max-w-md px-2">
+            <Text numberOfLines={3} className={`text-lg leading-7 text-foreground ${captionSpoken ? 'text-left' : 'text-center'}`}>{caption}</Text>
           </View>
 
           {/* A new phase, full size, for a moment */}

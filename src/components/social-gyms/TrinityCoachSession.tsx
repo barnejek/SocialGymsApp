@@ -58,7 +58,7 @@ import {
 import {
   STAGE_CARD_MS,
   callState,
-  captionTail,
+  captionPage,
   extractRole,
   isInCharacter,
   stageCard,
@@ -791,8 +791,8 @@ export const TrinityCoachSession = ({
   const saidThisPhase = chatLog.filter((m) => m.phase === phase && m.role === 'assistant').at(-1)?.content;
   const liveTake = inTake && gemini.lastUserMessage ? normalizeTranscript(gemini.lastUserMessage) : '';
   const caption =
-    gemini.liveAssistantText ? captionTail(gemini.liveAssistantText, 110)
-    : saidThisPhase ? captionTail(saidThisPhase, 110)
+    gemini.liveAssistantText ? captionPage(gemini.liveAssistantText, 110)
+    : saidThisPhase ? captionPage(saidThisPhase, 110)
     : copy.hint[phase];
 
   return (
@@ -822,6 +822,7 @@ export const TrinityCoachSession = ({
         clock={timed ? (paused ? 'Paused' : timer.formatted) : null}
         lowTime={!isChild && timed && !paused && timer.remaining <= 10}
         caption={caption}
+        captionSpoken={!!(gemini.liveAssistantText || saidThisPhase)}
         level={level}
         transcript={liveTake ? [...chatLog, { role: 'user', content: liveTake, phase }] : chatLog}
         phaseLabel={(p) => copy.short[p]}

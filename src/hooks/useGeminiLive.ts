@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AudioContext, type AudioBufferQueueSourceNode } from "react-native-audio-api";
 import { Buffer } from "buffer";
 import { createVoiceGate, meterLevel } from "../lib/micLevel";
+import { revealWords } from "../lib/callStage";
 import { closeMicStream, measureFrame, openMicStream } from "../lib/micStream";
 import { normalizeTranscript } from "../lib/speech";
 import { isUsable, requestVoiceAccess, type VoiceAccess, type VoiceKind, type VoiceRefusal } from "../lib/voiceAccess";
@@ -217,7 +218,7 @@ export function useGeminiLive(kind: VoiceKind) {
       }
 
       const frac = Math.min(1, Math.max(0, (ctx.currentTime - start) / (end - start)));
-      if (full) setLiveAssistantText(full.slice(0, Math.ceil(full.length * frac)));
+      if (full) setLiveAssistantText(revealWords(full, frac));
       if (frac >= 1 && pendingTurnFlushRef.current) finishTurn();
     }, REVEAL_TICK_MS);
   }, [finishTurn]);
