@@ -147,6 +147,13 @@ export const spokenDuration = (sec: number): string =>
 export const formatTakeLength = (sec: number): string =>
   sec % 60 === 0 ? `${sec / 60} min` : `${sec} sec`;
 
+/** The current choices as one line, so nobody has to open the options to know them. */
+export const describeSpeechPlan = (b: SpeechBrief): string => {
+  const label = getSpeechSection(b.section).label;
+  const extras = b.script?.trim() ? ", with your notes" : "";
+  return b.section === "qa" ? `${label}${extras}` : `${label}, ${formatTakeLength(b.takeSec)} a take${extras}`;
+};
+
 // ── Topic builder ────────────────────────────────────────────────────────────
 
 /**

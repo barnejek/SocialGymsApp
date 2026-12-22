@@ -5,11 +5,9 @@ import { useRouter } from 'expo-router';
 import {
   Briefcase,
   Heart,
-  Lock,
   Mic,
   Play,
   Sparkles,
-  Swords,
   type LucideIcon,
 } from 'lucide-react-native';
 import { MedalRing, RING_COLORS } from '../../components/gym/ProgressRing';
@@ -17,12 +15,13 @@ import { AdultGateModal } from '../../components/gym/AdultGateModal';
 import { COLORS } from '../../constants/colors';
 import { useGamification, progressMapOf } from '../../components/GamificationProvider';
 import {
-  canAttempt,
   isRomanceUnlocked,
   masteryLabel,
-  type AttemptStatus,
+  nextSkill,
+  tierLabel,
   type SkillDef,
 } from '../../lib/gamification';
+import { titleForTopic } from '../../lib/share';
 import { difficultyForMastery } from '../../lib/topics';
 
 const PATH_ICONS: Record<string, LucideIcon> = {
@@ -43,7 +42,7 @@ const NEXT_UP: Record<string, string> = {
   none: 'First session earns Bronze',
   bronze: 'Score 70+ for Silver',
   silver: 'Score 85+ everywhere for Gold',
-  gold: 'Mastered — train anytime',
+  gold: 'Mastered. Train it anytime',
 };
 
 const SkeletonBlock = ({ height }: { height: number }) => (
@@ -71,17 +70,6 @@ export default function GymScreen() {
     return [...byTier.entries()].sort(([a], [b]) => a - b);
   }, [state?.skills, selectedPathId]);
 
-  const statusOf = (skill: SkillDef): AttemptStatus =>
-    state
-      ? canAttempt(skill, {
-          skills: state.skills,
-          paths: state.paths,
-          progress,
-          isAdult: isRomanceUnlocked(state.profile),
-          challengeUsedToday: state.challengeUsedToday,
-        })
-      : 'locked';
-
   const masteredPct = (pathId: string) => {
     const skills = (state?.skills ?? []).filter((s) => s.path_id === pathId);
     if (skills.length === 0) return 0;
@@ -97,18 +85,26 @@ export default function GymScreen() {
     setSelectedPathId(pathId);
   };
 
-  const startSession = (skill: SkillDef, asChallenge: boolean) => {
+  // The first one worth doing on this path. A suggestion: everything is open.
+  const suggested = state
+    ? nextSkill({
+        ...state,
+        paths: state.paths.map((p) => ({ ...p, requires_adult: false })),
+        skills: state.skills.filter((s) => s.path_id === selectedPathId),
+      })?.skill.id
+    : undefined;
+
+  const startSession = (skill: SkillDef) => {
     if (!skill.topic_id) return;
     const mastery = progress[skill.id]?.mastery ?? 0;
-    const difficulty = asChallenge ? 'base' : difficultyForMastery(mastery);
+    const difficulty = difficultyForMastery(mastery);
     router.push({
       pathname: '/(tabs)/train',
       params: {
         skill: skill.id,
         topic: skill.topic_id,
         difficulty,
-        level: String(asChallenge ? 1 : Math.min(3, mastery + 1)),
-        ...(asChallenge ? { challenge: '1' } : {}),
+        level: String(Math.min(3, mastery + 1)),
       },
     } as never);
   };
@@ -221,76 +217,45 @@ export default function GymScreen() {
             <View className="gap-8">
               {tiers.map(([tier, skills]) => (
                 <View key={tier}>
-                  <Text className="text-xs font-semibold uppercase tracking-widest text-muted-foreground mb-4">
-                    Tier {tier}
+                  <Text className="mb-3 text-sm font-medium text-muted-foreground">
+                    {tierLabel(tier)}
                   </Text>
-                  <View className="gap-4 border-l border-border pl-5">
+                  <View className="gap-3">
                     {skills.map((skill) => {
-                      const status = statusOf(skill);
                       const mastery = progress[skill.id]?.mastery ?? 0;
                       const mLabel = masteryLabel(mastery);
-                      const unlocked = status === 'unlocked';
-                      const challengeable = status === 'challenge';
+                      const title = titleForTopic(skill.topic_id, skill.title);
+                      const next = skill.id === suggested;
                       return (
                         <View
                           key={skill.id}
-                          className={`rounded-3xl border bg-surface p-4 ${
-                            unlocked ? 'border-border' : 'border-border/60'
-                          }`}
+                          className={`flex-row items-center rounded-3xl border bg-surface p-4 ${next ? 'border-primary/60' : 'border-border'}`}
                         >
-                          <View className="flex-row items-center">
-                            <MedalRing mastery={mastery} size={52} stroke={4}>
-                              {!unlocked && <Lock size={16} color={COLORS.mutedForeground} />}
-                            </MedalRing>
-                            <View className="flex-1 ml-4 mr-2">
-                              <Text
-                                className={`font-semibold ${
-                                  unlocked ? 'text-foreground' : 'text-muted-foreground'
-                                }`}
-                              >
-                                {skill.title}
-                              </Text>
-                              <Text className="text-xs text-muted-foreground mt-0.5">
-                                {unlocked
-                                  ? `${MASTERY_WORD[mLabel]} · ${NEXT_UP[mLabel]}`
-                                  : skill.payoff_line}
-                              </Text>
-                            </View>
-                            <View>
-                              {unlocked && skill.topic_id && (
-                                <TouchableOpacity
-                                  onPress={() => startSession(skill, false)}
-                                  accessibilityLabel={`Train ${skill.title}`}
-                                  className="flex-row items-center bg-primary rounded-full px-4 py-2"
-                                >
-                                  <Play size={13} color={COLORS.primaryForeground} fill={COLORS.primaryForeground} />
-                                  <Text className="text-primary-foreground font-bold text-xs ml-1.5">
-                                    Train
-                                  </Text>
-                                </TouchableOpacity>
-                              )}
-                              {unlocked && !skill.topic_id && (
-                                <Text className="text-xs text-muted-foreground">Coming soon</Text>
-                              )}
-                              {challengeable && skill.topic_id && (
-                                <TouchableOpacity
-                                  onPress={() => startSession(skill, true)}
-                                  accessibilityLabel={`Challenge ${skill.title}: one shot per day, Gold standard on the first try unlocks it with full mastery`}
-                                  className="flex-row items-center border border-border rounded-full px-4 py-2"
-                                >
-                                  <Swords size={13} color={RING_COLORS.primary} />
-                                  <Text className="text-foreground font-semibold text-xs ml-1.5">
-                                    Challenge
-                                  </Text>
-                                </TouchableOpacity>
-                              )}
-                              {status === 'challenge-used' && (
-                                <Text className="text-xs text-muted-foreground text-right w-20">
-                                  Challenge back tomorrow
-                                </Text>
-                              )}
-                            </View>
+                          <MedalRing mastery={mastery} size={52} stroke={4} />
+                          <View className="ml-4 mr-2 flex-1">
+                            {next && <Text className="text-xs font-medium text-primary">Recommended next</Text>}
+                            <Text className="font-semibold text-foreground">{title}</Text>
+                            <Text className="mt-0.5 text-xs text-muted-foreground">
+                              {mastery > 0 ? `${MASTERY_WORD[mLabel]} · ${NEXT_UP[mLabel]}` : skill.payoff_line}
+                            </Text>
                           </View>
+                          {skill.topic_id ? (
+                            <TouchableOpacity
+                              onPress={() => startSession(skill)}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Train: ${title}`}
+                              className={`h-11 flex-row items-center rounded-full px-4 ${next ? 'bg-primary' : 'border border-border'}`}
+                            >
+                              <Play
+                                size={13}
+                                color={next ? COLORS.primaryForeground : COLORS.foreground}
+                                fill={next ? COLORS.primaryForeground : COLORS.foreground}
+                              />
+                              <Text className={`ml-1.5 text-sm font-bold ${next ? 'text-primary-foreground' : 'text-foreground'}`}>Train</Text>
+                            </TouchableOpacity>
+                          ) : (
+                            <Text className="text-xs text-muted-foreground">Coming soon</Text>
+                          )}
                         </View>
                       );
                     })}

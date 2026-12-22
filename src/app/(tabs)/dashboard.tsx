@@ -8,7 +8,8 @@ import { useAuth } from '../../components/AuthProvider';
 import { useGamification } from '../../components/GamificationProvider';
 import { ProgressRing, RING_COLORS } from '../../components/gym/ProgressRing';
 import { COLORS } from '../../constants/colors';
-import { difficultyForMastery } from '../../lib/topics';
+import { situationForTopic, titleForTopic } from '../../lib/share';
+import { difficultyForMastery, type TopicId } from '../../lib/topics';
 import {
   compositeOf,
   nextSkill,
@@ -186,6 +187,7 @@ export default function DashboardScreen() {
   );
 
   const next = useMemo(() => nextSkill(state), [state]);
+  const nextSituation = next?.skill.topic_id ? situationForTopic(next.skill.topic_id as TopicId) : null;
   const startNext = () => {
     if (!next?.skill.topic_id) {
       router.push('/(tabs)/train');
@@ -221,7 +223,7 @@ export default function DashboardScreen() {
         <View className="mb-3 rounded-3xl border border-primary/50 bg-surface p-6">
           <Text className="text-sm font-medium text-primary">{totalSessions > 0 ? 'Next up' : 'Start here'}</Text>
           <Text className="mt-1 text-2xl font-bold text-foreground">
-            {next ? next.skill.title : 'Rehearse a conversation'}
+            {next ? titleForTopic(next.skill.topic_id, next.skill.title) : 'Rehearse a conversation'}
           </Text>
           <Text className="mt-1 text-sm leading-relaxed text-muted-foreground">
             {next ? next.skill.payoff_line : 'Pick what is coming up and say it out loud.'}
@@ -234,6 +236,15 @@ export default function DashboardScreen() {
             <Play color={COLORS.primaryForeground} size={16} fill={COLORS.primaryForeground} />
             <Text className="ml-2 font-bold text-primary-foreground">Train now</Text>
           </TouchableOpacity>
+          {nextSituation && (
+            <TouchableOpacity
+              onPress={() => router.push({ pathname: '/(tabs)/train', params: { quick: nextSituation.slug } })}
+              accessibilityRole="button"
+              className="mt-1 h-11 items-center justify-center"
+            >
+              <Text className="text-sm font-medium text-muted-foreground">Only got a minute? Say one line</Text>
+            </TouchableOpacity>
+          )}
         </View>
         <TouchableOpacity
           onPress={() => router.push('/(tabs)/train')}

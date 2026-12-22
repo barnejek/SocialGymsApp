@@ -9,7 +9,10 @@ import { hasUserSpeech } from '../../lib/phaseMachine';
 import { beforeAfter, nextStep } from '../../lib/recap';
 import { buildShare, situationForTopic } from '../../lib/share';
 import { WEB_URL } from '../../lib/webUrl';
+import { topicTag, track } from '../../lib/track';
 import { COLORS } from '../../constants/colors';
+import { Quote } from './Quote';
+import { RemindMe } from './RemindMe';
 
 export interface SessionResult {
   topicLabel: string;
@@ -108,13 +111,6 @@ const Insight = ({ title, body }: { title: string; body: string }) => (
 );
 
 /** The user's own words, first try over second. The second one is what they keep. */
-const Quote = ({ label, text, strong = false }: { label: string; text: string; strong?: boolean }) => (
-  <View className={`mb-3 rounded-2xl border p-5 ${strong ? 'border-engagement/50 bg-engagement/10' : 'border-border bg-surface'}`}>
-    <Text className={`text-sm font-medium ${strong ? 'text-engagement' : 'text-muted-foreground'}`}>{label}</Text>
-    <Text className={`mt-2 leading-snug ${strong ? 'text-xl font-semibold text-foreground' : 'text-lg text-muted-foreground'}`}>“{text}”</Text>
-  </View>
-);
-
 const Cta = ({
   label, onPress, primary = false, disabled = false,
 }: {
@@ -234,7 +230,9 @@ export const Results = ({ result, onRepeat, onTryAnother, onRetryScore, retrying
       siteUrl: WEB_URL,
     });
     // Android ignores `url`, so the link rides in the message on both platforms.
-    Share.share({ message: p.url ? `${p.text}\n${p.url}` : p.text }).catch(() => {});
+    Share.share({ message: p.url ? `${p.text}\n${p.url}` : p.text })
+      .then((r) => { if (r.action === Share.sharedAction) track('shared', topicTag(result.topic.id)); })
+      .catch(() => {});
   };
 
   const dims = [
@@ -289,6 +287,7 @@ export const Results = ({ result, onRepeat, onTryAnother, onRetryScore, retrying
         <View className="mt-8">
           <Text className="text-sm font-medium text-primary">{result.homework ? 'Your homework' : 'Try this next time'}</Text>
           <Text className="mt-2 text-xl font-medium leading-snug text-foreground">{task}</Text>
+          <RemindMe homework={task} situation={situationForTopic(result.topic.id)} />
         </View>
       ) : null}
 

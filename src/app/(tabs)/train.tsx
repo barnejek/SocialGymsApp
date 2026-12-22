@@ -9,11 +9,13 @@ import { completeSession, skillForTopic } from '../../lib/gamification';
 import { hasUserSpeech } from '../../lib/phaseMachine';
 import { childCameraAllowed } from '../../lib/childCamera';
 import { scoreConversation } from '../../lib/chat';
-import { situationForTopic } from '../../lib/share';
+import { situationBySlug, situationForTopic, type Situation } from '../../lib/share';
+import { topicTag, track } from '../../lib/track';
 import { Preflight } from '../../components/social-gyms/Preflight';
 import { CUSTOM_SCENARIO_MIN_CHARS, ScenarioPicker } from '../../components/social-gyms/ScenarioPicker';
 import { AutismScenarioPicker } from '../../components/social-gyms/AutismScenarioPicker';
 import { EnterpriseScenarioPicker } from '../../components/social-gyms/EnterpriseScenarioPicker';
+import { QuickRep } from '../../components/social-gyms/QuickRep';
 import { Results, type SessionResult } from '../../components/social-gyms/Results';
 import { GymSessionComplete } from '../../components/gym/GymSessionComplete';
 import { ChildCelebration } from '../../components/gym/ChildCelebration';
@@ -31,14 +33,13 @@ import { DEFAULT_LESSON_LENGTH, type LessonLength } from '../../lib/phases';
 import { personaTheme } from '../../constants/themes';
 import { TrinityCoachSession } from '../../components/social-gyms/TrinityCoachSession';
 
-type Stage = "setup" | "ready" | "session" | "results";
+type Stage = "setup" | "quick" | "ready" | "session" | "results";
 
 /** Gamification context for the session being played (which skill, at what difficulty). */
 interface GymContext {
   skillId: string;
   difficulty: DifficultyLevel;
   levelAttempted: number;
-  challenge: boolean;
 }
 
 const DIFFICULTY_NOTE: Record<DifficultyLevel, string | null> = {
@@ -50,6 +51,7 @@ const DIFFICULTY_NOTE: Record<DifficultyLevel, string | null> = {
 export default function Index() {
   const [stage, setStage] = useState<Stage>("setup");
   const [topicId, setTopicId] = useState<TopicId | null>(null);
+  const [quick, setQuick] = useState<Situation | null>(null);
   const [customText, setCustomText] = useState('');
   const [wantCamera, setWantCamera] = useState(false);
   const [cameraOn, setCameraOn] = useState(false);
@@ -73,7 +75,7 @@ export default function Index() {
     topic?: string;
     difficulty?: string;
     level?: string;
-    challenge?: string;
+    quick?: string;
   }>();
 
   const gymLaunch = useMemo<(GymContext & { topicId: TopicId }) | null>(() => {
@@ -83,8 +85,8 @@ export default function Index() {
     const d = params.difficulty;
     const difficulty: DifficultyLevel = d === 'silver' || d === 'gold' ? d : 'base';
     const levelAttempted = Math.max(1, Math.min(3, Number(params.level) || 1));
-    return { skillId, topicId: topic, difficulty, levelAttempted, challenge: params.challenge === '1' };
-  }, [params.skill, params.topic, params.difficulty, params.level, params.challenge]);
+    return { skillId, topicId: topic, difficulty, levelAttempted };
+  }, [params.skill, params.topic, params.difficulty, params.level]);
 
   // Arriving from the dashboard or the skill tree: the choice is already made,
   // so go straight to the pre-session screen.
@@ -94,6 +96,24 @@ export default function Index() {
     setStage('ready');
   }, [gymLaunch]);
 
+  const startQuick = (s: Situation) => { setQuick(s); setStage('quick'); };
+  // "Say one line" from the dashboard.
+  const quickParam = typeof params.quick === 'string' ? params.quick : undefined;
+  useEffect(() => {
+    const s = situationBySlug(quickParam);
+    if (!s) return;
+    router.setParams({ quick: undefined } as never); // used once; Back goes to the picker
+    startQuick(s);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickParam]);
+
+  useEffect(() => {
+    if (stage === 'ready') track('preflight', topicTag(topicId));
+    if (stage === 'session') track('session_started', topicTag(topicId));
+    if (stage === 'results') track('session_done', topicTag(topicId));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage]);
+
   const clearGymParamsRef = useRef<() => void>(() => {});
   const clearGymParams = () => {
     if (gymLaunch) {
@@ -102,7 +122,6 @@ export default function Index() {
         topic: undefined,
         difficulty: undefined,
         level: undefined,
-        challenge: undefined,
       } as never);
     }
   };
@@ -121,7 +140,6 @@ export default function Index() {
       skillId: skill.id,
       difficulty: difficultyForMastery(mastery),
       levelAttempted: Math.min(3, mastery + 1),
-      challenge: false,
     };
   }, [topicId, gymLaunch, state]);
 
@@ -235,7 +253,7 @@ export default function Index() {
   useEffect(() => {
     const backAction = () => {
       if (stage === 'setup') return false; // Let router handle going back to Home
-      if (stage === 'ready') backToSetup();
+      if (stage === 'ready' || stage === 'quick') backToSetup();
       else if (stage === 'session' && !isChild) setExitRequest((n) => n + 1);
       else { setResult(null); setStage('ready'); }
       return true;
@@ -283,6 +301,7 @@ export default function Index() {
                 onSpeechBriefChange={setSpeechBrief}
                 onContinue={handleContinue}
                 onPick={pick}
+                onQuick={startQuick}
                 onOpenDating={() => router.push('/(tabs)/skills')}
               />
             )}
@@ -304,15 +323,15 @@ export default function Index() {
         </ScrollView>
       )}
 
+      {stage === 'quick' && quick && (
+        <QuickRep key={quick.slug} situation={quick} onFull={() => pick(quick.topicId)} onOther={backToSetup} />
+      )}
+
       {stage === 'ready' && sessionTopic && (
         <Preflight
           title={situationForTopic(sessionTopic.id)?.title ?? sessionTopic.label}
           focus={topicId === 'custom' || isChild ? undefined : sessionTopic.subSkill}
-          note={
-            gymCtx?.challenge
-              ? 'Challenge: one shot today. Reach the Gold standard to unlock this skill.'
-              : gamified && gymCtx ? DIFFICULTY_NOTE[gymCtx.difficulty] : null
-          }
+          note={gamified && gymCtx ? DIFFICULTY_NOTE[gymCtx.difficulty] : null}
           showLength={!isSpeechTopic(sessionTopic) && !isChild}
           length={lessonLength}
           onLengthChange={setLessonLength}
@@ -338,7 +357,7 @@ export default function Index() {
             skipScoring={skipScoring}
             onComplete={handleComplete}
             onRestart={() => { setExitRequest(0); setSessionKey((k) => k + 1); }}
-            onLeave={() => setStage('ready')}
+            onLeave={() => { track('session_left', topicTag(topicId)); setStage('ready'); }}
             exitRequest={exitRequest}
           />
         </View>

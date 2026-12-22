@@ -225,11 +225,6 @@ export const RewardSequence = ({
                 <Text className="mt-4 text-5xl font-semibold text-foreground">
                   {MASTERY_NAME[rewards.masteryAfter]}
                 </Text>
-                {rewards.challenge && (
-                  <Text className="mt-2 text-sm text-muted-foreground">
-                    Challenge cleared — skill unlocked.
-                  </Text>
-                )}
               </>
             ) : (
               <>

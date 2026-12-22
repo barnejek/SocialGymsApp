@@ -273,8 +273,7 @@ export function nextSkill(
     .filter(
       (s) =>
         s.topic_id !== null &&
-        !pathOf(s.path_id)?.requires_adult &&
-        isSkillUnlocked(s, state.skills, progress),
+        !pathOf(s.path_id)?.requires_adult,
     )
     .map((skill) => ({ skill, mastery: progress[skill.id]?.mastery ?? 0 }))
     .sort(
@@ -324,62 +323,16 @@ export const compositeOf = (s: AxisScores): number =>
 export const masteryLabel = (mastery: number): "none" | "bronze" | "silver" | "gold" =>
   mastery >= 3 ? "gold" : mastery >= 2 ? "silver" : mastery >= 1 ? "bronze" : "none";
 
-export type ProgressMap = Record<string, Pick<SkillProgress, "mastery">>;
-
 export const toProgressMap = (rows: SkillProgress[]): Record<string, SkillProgress> =>
   Object.fromEntries(rows.map((r) => [r.skill_id, r]));
 
-/**
- * Unlock rules (mirror of gam_is_skill_unlocked in Postgres):
- * every path's tier 1 is free from the start; tier N opens when any same-path
- * tier N-1 skill is Bronze+; mastery>0 = already unlocked. (Romance's adult
- * gate is enforced separately in canAttempt.)
- */
-export function isSkillUnlocked(
-  skill: Pick<SkillDef, "id" | "path_id" | "tier">,
-  skills: Pick<SkillDef, "id" | "path_id" | "tier">[],
-  progress: ProgressMap,
-): boolean {
-  if ((progress[skill.id]?.mastery ?? 0) > 0) return true;
-  if (skill.tier === 1) return true;
+// Every situation is open from the start: the gym recommends an order (nextSkill)
+// instead of locking. The one gate is 18+ on the dating path (isRomanceUnlocked),
+// which the server enforces too (apply_session_rewards).
 
-  return skills.some(
-    (s) =>
-      s.path_id === skill.path_id &&
-      s.tier === skill.tier - 1 &&
-      (progress[s.id]?.mastery ?? 0) >= 1,
-  );
-}
-
-export type AttemptStatus =
-  | "unlocked" // train normally
-  | "challenge" // locked, but today's challenge attempt is available
-  | "challenge-used" // locked; challenge already spent today
-  | "adult-required" // Romance path without attestation
-  | "locked"; // unreachable today (shouldn't happen: challenge covers locked)
-
-export interface CanAttemptContext {
-  skills: Pick<SkillDef, "id" | "path_id" | "tier">[];
-  paths: Pick<PathDef, "id" | "requires_adult">[];
-  progress: ProgressMap;
-  isAdult: boolean;
-  challengeUsedToday: boolean;
-}
-
-/**
- * Unlock + challenge rules (Brilliant-style test-out): any locked skill can be
- * attempted once per day as a challenge; Gold-threshold on that attempt
- * unlocks it immediately with full mastery. Adult gate trumps everything.
- */
-export function canAttempt(
-  skill: Pick<SkillDef, "id" | "path_id" | "tier">,
-  ctx: CanAttemptContext,
-): AttemptStatus {
-  const path = ctx.paths.find((p) => p.id === skill.path_id);
-  if (path?.requires_adult && !ctx.isAdult) return "adult-required";
-  if (isSkillUnlocked(skill, ctx.skills, ctx.progress)) return "unlocked";
-  return ctx.challengeUsedToday ? "challenge-used" : "challenge";
-}
+/** Heading for a group of skills. An order to follow, not a wall. */
+export const tierLabel = (tier: number): string =>
+  tier <= 1 ? "Start here" : tier === 2 ? "Then these" : tier === 3 ? "When you want a stretch" : "The hardest";
 
 /**
  * Presence Rating: per-axis rolling average over the last 10 sessions, using

@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { setTracking } from '../lib/track';
 import { MOCK_USERS, type UserPersona, type UserProfile } from '../lib/mockBackend';
 
 // ---------------------------------------------------------------------------
@@ -57,6 +58,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await AsyncStorage.setItem(NAME_KEY, n);
     setName(n);
   }, []);
+
+  // Anonymous counts are for the consumer app only, never for children or schools.
+  useEffect(() => { setTracking(persona === 'b2c_user'); }, [persona]);
 
   const user = useMemo<UserProfile | null>(() => {
     if (!persona) return null;

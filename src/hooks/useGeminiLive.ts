@@ -48,6 +48,9 @@ const LISTEN_ROTATE_MIN_MS = 10_000;
 const LISTEN_ROTATE_MAX_MS = 20_000;
 /** No transcript fragment for this long ≈ the speaker is pausing. */
 const LISTEN_ROTATE_QUIET_MS = 600;
+/** finishListening(): the transcript has settled / nothing more is coming. */
+const FINISH_SETTLE_MS = 900;
+const FINISH_MAX_MS = 4_000;
 const PLAYBACK_SAMPLE_RATE = 24000;
 /** Extra window after the coach's audio ends before the mic reopens (room reverb). */
 const HALF_DUPLEX_TAIL_MS = 250;
@@ -688,6 +691,27 @@ export function useGeminiLive(apiKey: string) {
     return t;
   }, []);
 
+  /**
+   * End a listen-only try now and hand over the words. Closing the activity makes
+   * Gemini send the tail of the transcript, which arrives a beat later, so we wait
+   * until it stops growing (or gives up when nothing comes).
+   */
+  const finishListening = useCallback(async (): Promise<string> => {
+    stopListenRotation();
+    const ws = wsRef.current;
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+    const began = Date.now();
+    let size = currentUserTranscriptRef.current.length;
+    let grewAt = began;
+    while (Date.now() - began < FINISH_MAX_MS) {
+      await new Promise((r) => setTimeout(r, 100));
+      const n = currentUserTranscriptRef.current.length;
+      if (n !== size) { size = n; grewAt = Date.now(); }
+      if (size > 0 && Date.now() - grewAt >= FINISH_SETTLE_MS) break;
+    }
+    return takePendingUserTranscript();
+  }, [stopListenRotation, takePendingUserTranscript]);
+
   const mute = useCallback(() => setIsMuted(true), []);
   const unmute = useCallback(() => setIsMuted(false), []);
 
@@ -707,6 +731,7 @@ export function useGeminiLive(apiKey: string) {
     sendText,
     sendContext,
     takePendingUserTranscript,
+    finishListening,
     mute,
     unmute,
   };

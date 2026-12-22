@@ -1,7 +1,7 @@
 import React, { type ReactNode } from 'react';
 import { Pressable, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Check, Mic, PenLine, type LucideIcon } from 'lucide-react-native';
-import { SITUATIONS, SITUATION_GROUPS } from '../../lib/share';
+import { SITUATIONS, SITUATION_GROUPS, featuredSituations, type Situation } from '../../lib/share';
 import { isSpeechBriefReady } from '../../lib/speech';
 import type { SpeechBrief, TopicId } from '../../lib/topics';
 import { SpeechSetup } from './SpeechSetup';
@@ -22,6 +22,8 @@ interface Props {
   onContinue: () => void;
   /** Catalog situations go straight to the pre-session screen. */
   onPick: (id: TopicId) => void;
+  /** One line out loud, about a minute. */
+  onQuick: (s: Situation) => void;
   /** Dating lives behind the 18+ gate in the Skills tab, never in this list. */
   onOpenDating: () => void;
 }
@@ -52,7 +54,7 @@ const FormCard = ({
 );
 
 export const ScenarioPicker = ({
-  selected, onSelect, customText, onCustomTextChange, speechBrief, onSpeechBriefChange, onContinue, onPick, onOpenDating,
+  selected, onSelect, customText, onCustomTextChange, speechBrief, onSpeechBriefChange, onContinue, onPick, onQuick, onOpenDating,
 }: Props) => {
   const customOpen = selected === 'custom';
   const speechOpen = selected === 'speech';
@@ -76,6 +78,26 @@ export const ScenarioPicker = ({
       <Text className="mb-6 mt-2 text-base leading-relaxed text-muted-foreground">
         Bring your own situation, or pick one and Alex will set the scene.
       </Text>
+
+      <View className="mb-6 rounded-2xl border border-primary/50 bg-surface p-5">
+        <Text className="text-base font-semibold text-foreground">Only got a minute?</Text>
+        <Text className="mb-4 mt-1 text-sm leading-relaxed text-muted-foreground">
+          Say one line, get one thing to change, say it again.
+        </Text>
+        <View className="flex-row flex-wrap">
+          {featuredSituations.map((s) => (
+            <TouchableOpacity
+              key={s.slug}
+              onPress={() => onQuick(s)}
+              accessibilityRole="button"
+              accessibilityLabel={`${s.title}, one line`}
+              className="mb-2 mr-2 h-11 justify-center rounded-full border border-border bg-surface-2 px-4"
+            >
+              <Text className="text-sm font-medium text-foreground">{s.title}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </View>
 
       <FormCard
         icon={PenLine}

@@ -2,8 +2,9 @@ import React, { useMemo } from 'react';
 import { View, Text, ScrollView, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, Star, Swords } from 'lucide-react-native';
+import { ArrowLeft, Star } from 'lucide-react-native';
 import { useGamification } from '../../components/GamificationProvider';
+import { titleForTopic } from '../../lib/share';
 import { COLORS } from '../../constants/colors';
 
 const formatDate = (iso: string): string => {
@@ -24,14 +25,13 @@ export default function HistoryScreen() {
   const { state } = useGamification();
 
   const realSessions = useMemo(() => {
-    const skillTitle = Object.fromEntries((state?.skills ?? []).map((s) => [s.id, s.title]));
+    const skillTitle = Object.fromEntries((state?.skills ?? []).map((s) => [s.id, titleForTopic(s.topic_id, s.title)]));
     return (state?.recentSessions ?? []).map((s) => ({
       id: s.id,
       date: formatDate(s.created_at),
       topic: skillTitle[s.skill_id] ?? s.skill_id,
       score: s.composite,
       xp: s.xp_awarded,
-      challenge: s.was_challenge,
     }));
   }, [state?.recentSessions, state?.skills]);
 
@@ -61,12 +61,6 @@ export default function HistoryScreen() {
               <View className="flex-1 pr-4">
                 <View className="flex-row items-center">
                   <Text className="text-foreground font-bold text-lg mb-1">{session.topic}</Text>
-                  {session.challenge && (
-                    <View className="ml-2 mb-1 flex-row items-center rounded-full border border-primary/40 px-2 py-0.5">
-                      <Swords size={10} color={COLORS.primary} />
-                      <Text className="text-[10px] text-primary ml-1">Challenge</Text>
-                    </View>
-                  )}
                 </View>
                 <Text className="text-muted-foreground text-sm">{session.date}</Text>
               </View>

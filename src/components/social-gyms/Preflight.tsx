@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, ScrollView, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { useCameraPermissions } from 'expo-camera';
 import { requestRecordingPermissionsAsync } from 'expo-audio';
 import { ArrowLeft, Camera } from 'lucide-react-native';
 import { LESSON_LENGTHS, type LessonLength } from '../../lib/phases';
 import { COLORS } from '../../constants/colors';
+import { MicBlocked } from './MicBlocked';
 import { MicCheck } from './MicCheck';
 
 /**
@@ -17,7 +18,7 @@ import { MicCheck } from './MicCheck';
 interface Props {
   title: string;
   focus?: string;
-  /** Challenge or Silver/Gold note from the gym. */
+  /** Silver/Gold note from the gym. */
   note?: string | null;
   showLength: boolean;
   length: LessonLength;
@@ -127,21 +128,7 @@ export const Preflight = ({
         />
       </View>}
 
-      {micBlocked && (
-        <View className="mt-5 rounded-2xl border border-destructive/50 bg-destructive/10 p-5" accessibilityLiveRegion="assertive">
-          <Text className="text-sm font-semibold text-foreground">Your microphone is off for this app</Text>
-          <Text className="mt-1 text-sm leading-relaxed text-muted-foreground">
-            Turn it on in Settings, then come back and start.
-          </Text>
-          <TouchableOpacity
-            onPress={() => { void Linking.openSettings(); }}
-            accessibilityRole="button"
-            className="mt-3 self-start rounded-full border border-border bg-surface px-5 py-2.5"
-          >
-            <Text className="text-sm font-semibold text-foreground">Open Settings</Text>
-          </TouchableOpacity>
-        </View>
-      )}
+      {micBlocked && <MicBlocked />}
 
       <TouchableOpacity
         onPress={start}

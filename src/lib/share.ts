@@ -51,14 +51,12 @@ export const SITUATIONS: Situation[] = [
   { slug: "banter", topicId: "humor-and-banter", group: "stage", title: "Take a joke and send one back", line: "Playful, never sharp." },
 ];
 
-/** The quick-starts on the landing page and the top of the pickers. */
+/** The quick-starts on the landing page. The first one is also the example that plays there. */
 export const FEATURED_SLUGS = [
   "ask-for-a-raise",
   "difficult-conversation",
   "job-interview",
   "meet-new-people",
-  "give-a-toast",
-  "small-talk",
 ];
 
 export const featuredSituations: Situation[] = SITUATIONS.filter((s) =>
@@ -70,6 +68,13 @@ export const situationBySlug = (slug: string | undefined): Situation | null =>
 
 export const situationForTopic = (id: TopicId): Situation | null =>
   SITUATIONS.find((s) => s.topicId === id) ?? null;
+
+/**
+ * The one name a situation goes by, everywhere: gym, history, results, links.
+ * Skills without a public page (dating) keep the name they came with.
+ */
+export const titleForTopic = (topicId: string | null | undefined, fallback: string): string =>
+  SITUATIONS.find((s) => s.topicId === topicId)?.title ?? fallback;
 
 // ── Share payload ────────────────────────────────────────────────────────────
 
