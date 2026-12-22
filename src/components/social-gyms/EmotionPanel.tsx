@@ -1,10 +1,9 @@
 import React, { useEffect, useRef, useState, type RefObject } from 'react';
-import { View, Text, StyleSheet, Animated } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
 import { CameraView } from 'expo-camera';
 import { FaceTrackerBridge, type FaceTrackerBridgeHandle } from '../FaceTrackerBridge';
 import { useAuth } from '../../components/AuthProvider';
 import type { EmotionMetrics } from '../../lib/emotion';
-import { COLORS } from '../../constants/colors';
 
 interface EmotionPanelProps {
   active: boolean;
@@ -47,33 +46,11 @@ const FIRST_LOOK_MS = 12_000;
 
 type FaceState = 'looking' | 'seen' | 'none' | 'off';
 
-const FACE_COPY: Record<FaceState, { title: string; body: string }> = {
-  looking: { title: 'Finding your face', body: 'This takes a few seconds.' },
-  seen: { title: 'Alex can see you', body: 'Video stays on this phone. Alex uses the read to pitch the scene.' },
-  none: { title: 'No face in view', body: 'Move into the light, or carry on. Alex will go by your words.' },
-  off: { title: 'Camera unavailable', body: 'Carry on. Alex will go by your words.' },
-};
-
-const LivePulse = ({ active }: { active: boolean }) => {
-  const pulse = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!active) return;
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, { toValue: 1, duration: 750, useNativeDriver: true }),
-        Animated.timing(pulse, { toValue: 0, duration: 750, useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [active, pulse]);
-  const opacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] });
-  return (
-    <View className="flex-row items-center">
-      <Animated.View style={{ opacity }} className="h-1.5 w-1.5 rounded-full bg-engagement mr-1.5" />
-      <Text className="text-[9px] uppercase tracking-widest text-engagement">Live</Text>
-    </View>
-  );
+const FACE_COPY: Record<FaceState, string> = {
+  looking: 'Finding your face',
+  seen: 'Alex can see you',
+  none: 'No face in view',
+  off: 'Camera unavailable',
 };
 
 export const EmotionPanel = ({
@@ -111,8 +88,6 @@ export const EmotionPanel = ({
     })();
   };
 
-  const showCamera = active && cameraGranted;
-
   // Child (autism) persona NEVER sees numeric metrics — percentages and
   // "Anxiety: 62%" are clinically inappropriate for the child view; the
   // quantitative data belongs in the carer portal after the session.
@@ -133,12 +108,12 @@ export const EmotionPanel = ({
     }, 1000);
     return () => clearInterval(id);
   }, [active, isChild, lastFaceAtRef]);
-  const faceCopy = FACE_COPY[faceError ? 'off' : face];
+  const shown: FaceState = faceError || !cameraGranted ? 'off' : face;
 
   return (
-    <View className="flex-row gap-3">
-      <View className={`${isChild ? 'w-36' : 'w-20'} aspect-square rounded-2xl overflow-hidden border border-border bg-black relative`}>
-        {showCamera ? (
+    <View className="w-20 items-center">
+      <View className={`h-24 w-20 overflow-hidden rounded-2xl border-2 bg-muted ${!isChild && shown === 'seen' ? 'border-engagement' : 'border-border'}`}>
+        {active && cameraGranted && (
           <>
             <CameraView
               ref={cameraRef}
@@ -155,36 +130,12 @@ export const EmotionPanel = ({
               onMetrics={onMetrics}
               onError={() => setFaceError(true)}
             />
-            {isChild && (
-              <View className="absolute top-2 left-2">
-                <LivePulse active={active} />
-              </View>
-            )}
           </>
-        ) : (
-          <View className="flex-1 items-center justify-center">
-            <Text className="text-muted-foreground text-xs">Camera inactive</Text>
-          </View>
         )}
       </View>
-
-      {isChild ? (
-        <View className="flex-1 bg-surface-2 rounded-2xl border border-border px-4 py-3">
-          <View className="flex-row items-center justify-between mb-3">
-            <Text className="text-sm font-semibold text-foreground">Your coach is with you</Text>
-            <LivePulse active={active} />
-          </View>
-          <Text className="text-xs leading-relaxed text-muted-foreground">
-            Alex is listening and playing along with you. You’re doing great — just keep talking!
-          </Text>
-          <Text className="text-[9px] text-muted-foreground mt-2">Eye contact not tracked in this mode</Text>
-        </View>
-      ) : (
-        <View className="flex-1 justify-center" accessibilityLiveRegion="polite">
-          <Text className="text-sm font-semibold text-foreground">{faceCopy.title}</Text>
-          <Text className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{faceCopy.body}</Text>
-        </View>
-      )}
+      <Text className="mt-1.5 text-center text-xs text-muted-foreground" accessibilityLiveRegion={isChild ? 'none' : 'polite'}>
+        {isChild ? 'The camera is on' : FACE_COPY[shown]}
+      </Text>
     </View>
   );
 };

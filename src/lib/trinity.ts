@@ -139,7 +139,7 @@ Then, in natural speech, cover all of the following and nothing more:
 2. Name today's sub-skill in one plain sentence and frame it as a single rep, e.g. "We train one rep at a time — that's how deliberate practice works. Today's rep: ${ctx.topic.subSkill}"
 3. Invent ONE specific, realistic, slightly high-stakes scenario for "${ctx.topic.label}". Seed: ${ctx.topic.scenarioSeed} — make it concrete: where it is, who the other person is, what just happened, why it matters.
 4. State the task in one sentence beginning "Your goal is to…" — the goal must exercise today's sub-skill.
-5. Say plainly which role YOU will play and which role the user plays once it starts.
+5. Say plainly which role you play and which role the user plays. Start that sentence with exactly "I'll play", followed by a first name or a short role, e.g. "I'll play Dana, your manager, and you play yourself." The app shows that name on screen.
 6. End with EXACTLY this phrase, word for word: "Whenever you're ready, go ahead."
 Do NOT give any feedback or technique here — just brief them, like setting up a role-play with a friend.
 CRITICAL: You MUST say "Whenever you're ready, go ahead." at the end. The app listens for this exact phrase to know the setup is complete.`;
@@ -207,7 +207,7 @@ Step fully out of character. Open with "Here's what I saw across the whole sessi
 Then, in a few natural sentences:
 1. Compare the first attempt and the second attempt directly on today's sub-skill — name what concretely shifted ${ctx.emotion ? `(a phrase, the tone, the expression). Averaged "Camera read" summaries for both attempts arrive with the transcripts — use them: if comfort, confidence, or engagement moved between attempts, tell them plainly (e.g. "your anxiety read fell by half in round two"). The user should hear that the camera was part of this review.` : "(a phrase, the timing, the tone)."}
 2. Call out the single biggest improvement and what it would unlock for them in real life.
-3. Give them one piece of homework as an implementation intention — a single "when X happens this week, try Y" sentence tied to today's sub-skill${ctx.retrieved?.techniqueCard ? ` and the grounded technique (${ctx.retrieved.techniqueCard.name})` : ' (e.g. "This week, when someone gives you a short answer, mirror their last three words and wait.")'}.
+3. Give them one piece of homework. Start with exactly "Your homework is this:" and then ONE sentence, an implementation intention — a single "when X happens this week, try Y" sentence tied to today's sub-skill${ctx.retrieved?.techniqueCard ? ` and the grounded technique (${ctx.retrieved.techniqueCard.name})` : ' (e.g. "Your homework is this: this week, when someone gives you a short answer, mirror their last three words and wait.")'}.
 4. Then give them their Golden Rule: one short, memorable, take-home line, maximum 12 words. Say it clearly: "Your Golden Rule is this: …"
 End warmly right after the Golden Rule. Nothing more — the Golden Rule is always the LAST thing you say.`;
 

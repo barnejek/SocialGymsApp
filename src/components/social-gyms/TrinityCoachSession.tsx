@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, View, Text, ScrollView, TouchableOpacity, Animated } from 'react-native';
-import { Image } from 'expo-image';
-import { Mic, MicOff, PhoneOff, Check } from 'lucide-react-native';
+import { Alert, View, Text, TouchableOpacity, Animated } from 'react-native';
 import type { CameraView } from 'expo-camera';
+import { CallStage, type TranscriptLine } from './CallStage';
 import { EmotionPanel } from './EmotionPanel';
 import type { SessionResult } from './Results';
 import type { FaceTrackerBridgeHandle } from '../FaceTrackerBridge';
@@ -55,15 +54,27 @@ import {
   speechPhaseTurn,
   type SpeechTakeStats,
 } from '../../lib/speech';
+import {
+  STAGE_CARD_MS,
+  callState,
+  captionTail,
+  extractRole,
+  isInCharacter,
+  stageCard,
+  stageName,
+  type StageCard,
+} from '../../lib/callStage';
+import { extractHomework } from '../../lib/recap';
 import { fetchGroundedTechnique } from '../../lib/rag';
 import { applyDifficulty, type DifficultyLevel, type Topic } from '../../lib/topics';
 import { MIC_NUDGE_TEXT, micNudge, type MicNudge } from '../../lib/micLevel';
-import { COLORS } from '../../constants/colors';
 
 // No dummy fallback: a missing key must be visible, not silently produce a
 // dead WebSocket.
 const GEMINI_API_KEY = process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '';
 
+/** How long "Listening" holds after the last sound, so it doesn't flicker between words. */
+const USER_SPEAKING_MS = 1_800;
 /** A camera read older than this no longer describes the person. */
 const FACE_STALE_MS = 15_000;
 
@@ -88,13 +99,6 @@ interface Props {
    */
   skipScoring?: boolean;
 }
-
-const SPEAKER_META: Record<string, { name: string; color: string }> = {
-  coach: { name: 'Coach', color: COLORS.mutedForeground },
-  partner: { name: 'Jordan', color: COLORS.openness },
-  self: { name: 'Coach · as Alex', color: COLORS.mutedForeground },
-  you: { name: 'You', color: COLORS.primary },
-};
 
 export const TrinityCoachSession = ({
   topic,
@@ -139,7 +143,9 @@ export const TrinityCoachSession = ({
 
   const cameraRef = useRef<CameraView | null>(null);
   const bridgeRef = useRef<FaceTrackerBridgeHandle | null>(null);
-  const scrollRef = useRef<ScrollView>(null);
+  const [chatLog, setChatLog] = useState<TranscriptLine[]>([]);
+  /** Who Alex plays in this scene ("Dana"), from his own setup. */
+  const [role, setRole] = useState<string | null>(null);
 
   const scenarioRef = useRef('');
   const attempt1Ref = useRef<ChatMessage[]>([]);
@@ -240,6 +246,7 @@ export const TrinityCoachSession = ({
 
   // ── Transcript bookkeeping ─────────────────────────────────────────────────
   const recordUser = useCallback((cur: TrinityPhase, text: string) => {
+    setChatLog((log) => [...log, { role: 'user', content: text, phase: cur }]);
     if (cur === 'phase-2-convo-1') attempt1Ref.current.push({ role: 'user', content: text });
     else if (cur === 'phase-5-convo-2') attempt2Ref.current.push({ role: 'user', content: text });
   }, []);
@@ -528,6 +535,8 @@ export const TrinityCoachSession = ({
     }
   }, [gemini.status]);
   const goldenRuleRef = useRef<string | null>(null);
+  const debriefRef = useRef('');
+  const homeworkRef = useRef<string | null>(null);
   const earlyScoreRef = useRef<ScoreResult | null>(null);
   const earlyScoreStartedRef = useRef(false);
 
@@ -593,6 +602,7 @@ export const TrinityCoachSession = ({
         attempt2: presenceFor('phase-5-convo-2'),
       },
       goldenRule: goldenRuleRef.current,
+      homework: homeworkRef.current,
     };
     onCompleteRef.current(result);
   }, [skipScoring, sessionPresence, presenceFor, closeRound, graderScenario]);
@@ -612,11 +622,14 @@ export const TrinityCoachSession = ({
         const text = m.message.content;
         if (!text) continue;
         const cur = phaseRef.current;
+        setChatLog((log) => [...log, { role: 'assistant', content: text, phase: cur }]);
         if (cur === 'phase-2-convo-1') attempt1Ref.current.push({ role: 'assistant', content: text });
         else if (cur === 'phase-5-convo-2') attempt2Ref.current.push({ role: 'assistant', content: text });
 
         if (cur === 'phase-1-setup') {
           scenarioRef.current = text;
+          const played = extractRole(text);
+          if (played) setRole(played);
         }
 
         const adv = sessionAdvanceOnTranscript(topicRef.current, cur, text);
@@ -629,6 +642,11 @@ export const TrinityCoachSession = ({
           }
         }
 
+        if (cur === 'phase-6-final') {
+          // The debrief can arrive in several turns; read the marker from all of it.
+          debriefRef.current = `${debriefRef.current} ${text}`.trim();
+          homeworkRef.current = extractHomework(debriefRef.current);
+        }
         if (cur === 'phase-6-final' && detectGoldenRule(text)) {
           const rule = extractGoldenRule(text);
           if (rule) goldenRuleRef.current = rule;
@@ -663,10 +681,6 @@ export const TrinityCoachSession = ({
     return () => clearTimeout(id);
   }, [phase, finalize, paused]);
 
-  const scrollToEnd = useCallback(() => {
-    requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
-  }, []);
-
   /** Pick up where the connection was lost: same phase, same clock. */
   const reconnect = () => {
     setEngineError(null);
@@ -679,6 +693,7 @@ export const TrinityCoachSession = ({
   // ── Is the microphone working, and whose turn is it? ───────────────────────
   // Read on a timer from refs, so audio frames never re-render the session.
   const level = useRef(new Animated.Value(0)).current;
+  const [userSpeaking, setUserSpeaking] = useState(false);
   const [nudge, setNudge] = useState<MicNudge | null>(null);
   const userTurn =
     !isChild && !paused && !gemini.isPlaying && !takeEnding &&
@@ -689,6 +704,7 @@ export const TrinityCoachSession = ({
       const g = geminiRef.current;
       level.setValue(g.isMuted || g.isPlaying ? 0 : g.micLevelRef.current);
       const heardAt = g.lastVoiceAtRef.current;
+      setUserSpeaking(heardAt > 0 && Date.now() - heardAt < USER_SPEAKING_MS);
       setNudge(micNudge({
         userTurn,
         muted: g.isMuted,
@@ -699,6 +715,21 @@ export const TrinityCoachSession = ({
     }, 100);
     return () => clearInterval(id);
   }, [userTurn, phase, level]);
+
+  // ── Phase changes: announced full-size, and what has happened since ────────
+  const [card, setCard] = useState<StageCard | null>(null);
+  const [phaseAge, setPhaseAge] = useState(0);
+  const roleRef = useRef(role);
+  useEffect(() => { roleRef.current = role; }, [role]);
+  useEffect(() => {
+    // No sudden full-screen changes for a child; the line under the portrait says enough.
+    setCard(isChild ? null : stageCard(topicRef.current, phase, roleRef.current));
+    setPhaseAge(0);
+    const since = Date.now();
+    const hide = setTimeout(() => setCard(null), STAGE_CARD_MS);
+    const tick = setInterval(() => setPhaseAge(Math.round((Date.now() - since) / 1000)), 1000);
+    return () => { clearTimeout(hide); clearInterval(tick); };
+  }, [phase, isChild]);
 
   // ── End early ──────────────────────────────────────────────────────────────
   const endNow = (leaves: boolean) => {
@@ -743,258 +774,114 @@ export const TrinityCoachSession = ({
   if (!active) return null;
 
   const curOrder = PHASE_ORDER[phase];
-  const coachSpeaking = gemini.isPlaying;
   // Speech Lab take in progress: the coach is silent, the transcript streams live.
   const inTake = speechMode && isListenOnlyPhase(topic, phase);
-  const liveTakeText = inTake && gemini.lastUserMessage ? normalizeTranscript(gemini.lastUserMessage) : '';
+
+  const stage = callState({
+    topic, phase, role,
+    fresh: chatLog.length === 0 && !gemini.liveAssistantText,
+    online,
+    lost: engineError !== null,
+    asking: exitOpen,
+    alexSpeaking: gemini.isPlaying,
+    userSpeaking,
+    alexSpokeThisPhase: !!gemini.liveAssistantText || chatLog.some((m) => m.phase === phase && m.role === 'assistant'),
+    phaseAgeSec: phaseAge,
+    listenReady,
+    takeEnding,
+  });
+
+  // One caption: what Alex is saying, or the last thing he said this phase (on
+  // your turn, that is what you're answering). Never the user's own words:
+  // reading yourself while you talk makes you self-conscious. The ring shows
+  // that you're being heard, and the transcript is a tap away.
+  const saidThisPhase = chatLog.filter((m) => m.phase === phase && m.role === 'assistant').at(-1)?.content;
+  const liveTake = inTake && gemini.lastUserMessage ? normalizeTranscript(gemini.lastUserMessage) : '';
+  const caption =
+    gemini.liveAssistantText ? captionTail(gemini.liveAssistantText, 110)
+    : saidThisPhase ? captionTail(saidThisPhase, 110)
+    : copy.hint[phase];
 
   return (
-    <View className="flex-1 bg-background pt-3 px-4">
-      <View className="flex-row items-start mb-3">
-        {TRINITY_PHASES.map((p) => {
-          const isPast = PHASE_ORDER[p] < curOrder;
-          const isActive = PHASE_ORDER[p] === curOrder;
-          return (
-            <View key={p} className="flex-1 mx-0.5">
-              <View className={`h-1.5 w-full rounded-full mb-1 ${
-                isPast ? 'bg-primary' : isActive ? 'bg-primary/60' : 'bg-muted'
-              }`} />
-              <Text
-                numberOfLines={1}
-                className={`text-[10px] font-medium text-center ${
-                  isActive ? 'text-primary' : isPast ? 'text-muted-foreground' : 'text-muted-foreground/60'
-                }`}
+    <View className="flex-1 bg-background px-4 pt-3">
+      <View className="mb-3">
+        <View className="flex-row">
+          {TRINITY_PHASES.map((p) => (
+            <View
+              key={p}
+              className={`mx-0.5 h-1.5 flex-1 rounded-full ${
+                PHASE_ORDER[p] < curOrder ? 'bg-primary' : PHASE_ORDER[p] === curOrder ? 'bg-primary/60' : 'bg-muted'
+              }`}
+            />
+          ))}
+        </View>
+        <Text className="ml-0.5 mt-2 text-xs font-medium text-muted-foreground">
+          {phase === 'scoring' ? copy.short[phase] : `${copy.short[phase]} · ${curOrder + 1} of ${TRINITY_PHASES.length}`}
+        </Text>
+      </View>
+
+      <CallStage
+        name={stageName(topic, phase, role)}
+        inCharacter={isInCharacter(topic, phase)}
+        state={stage}
+        card={engineError || exitOpen ? null : card}
+        timeLeft={timed && timerDuration > 0 ? (timer.remaining / timerDuration) * 100 : null}
+        clock={timed ? (paused ? 'Paused' : timer.formatted) : null}
+        lowTime={!isChild && timed && !paused && timer.remaining <= 10}
+        caption={caption}
+        level={level}
+        transcript={liveTake ? [...chatLog, { role: 'user', content: liveTake, phase }] : chatLog}
+        phaseLabel={(p) => copy.short[p]}
+        isMuted={gemini.isMuted}
+        onToggleMute={() => (gemini.isMuted ? gemini.unmute() : gemini.mute())}
+        onEnd={askToEnd}
+        canEnd={phase !== 'scoring'}
+        onFinishTake={inTake ? endTake : undefined}
+        finishing={takeEnding}
+        calm={isChild}
+        camera={cameraGranted ? (
+          <EmotionPanel
+            active={active}
+            cameraGranted={cameraGranted}
+            lastFaceAtRef={lastFaceAtRef}
+            cameraRef={cameraRef}
+            bridgeRef={bridgeRef}
+            onMetrics={handleFaceMetrics}
+            onCameraReady={() => setCameraReady(true)}
+          />
+        ) : undefined}
+      >
+        {engineError ? (
+          <View accessibilityLiveRegion="assertive" className="rounded-2xl border border-destructive/50 bg-destructive/10 p-4">
+            <Text className="text-sm leading-relaxed text-foreground">{engineError}</Text>
+            <View className="mt-3 flex-row gap-2">
+              {phase !== 'phase-1-setup' && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  onPress={reconnect}
+                  className="h-11 justify-center rounded-full bg-primary px-5"
+                >
+                  <Text className="text-sm font-bold text-primary-foreground">Reconnect</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                accessibilityRole="button"
+                onPress={onRestart}
+                className="h-11 justify-center rounded-full border border-border px-5"
               >
-                {copy.short[p]}
-              </Text>
-            </View>
-          );
-        })}
-      </View>
-
-      <View className="flex-row items-center justify-between rounded-2xl border border-border bg-surface px-4 py-3 mb-3">
-        <View className="flex-row items-center flex-1">
-          <View className="mr-3">
-            <SpeakingRing active={coachSpeaking}>
-              <Image
-                source={require('../../../assets/images/alex-avatar.jpg')}
-                style={{ width: 40, height: 40, borderRadius: 20 }}
-                contentFit="cover"
-              />
-            </SpeakingRing>
-          </View>
-          <View className="flex-1">
-            <Text className="text-sm font-semibold text-foreground">Alex</Text>
-            <Text className="text-xs text-muted-foreground" numberOfLines={1}>{copy.label[phase]}</Text>
-          </View>
-        </View>
-        <View className="flex-row items-center gap-3">
-          {timed && (
-            <View className="rounded-full border border-border bg-muted px-3 py-1">
-              <Text className="text-sm font-semibold text-foreground">{paused ? 'Paused' : timer.formatted}</Text>
-            </View>
-          )}
-          <TouchableOpacity
-            accessibilityLabel={gemini.isMuted ? 'Unmute' : 'Mute'}
-            onPress={() => (gemini.isMuted ? gemini.unmute() : gemini.mute())}
-            className={`h-11 w-11 items-center justify-center rounded-full border ${
-              gemini.isMuted ? 'border-destructive/60 bg-destructive/10' : 'border-engagement/60 bg-engagement/10'
-            }`}
-          >
-            {/* Grows with the voice, so people can see they're being heard. */}
-            <Animated.View
-              pointerEvents="none"
-              style={{
-                position: 'absolute', width: 44, height: 44, borderRadius: 22, backgroundColor: COLORS.engagement,
-                opacity: level.interpolate({ inputRange: [0, 1], outputRange: [0, 0.35] }),
-                transform: [{ scale: level.interpolate({ inputRange: [0, 1], outputRange: [1, 1.45] }) }],
-              }}
-            />
-            {gemini.isMuted ? <MicOff size={20} color={COLORS.destructive} /> : <Mic size={20} color={COLORS.engagement} />}
-          </TouchableOpacity>
-          <TouchableOpacity
-            accessibilityLabel="End session"
-            onPress={askToEnd}
-            className="h-11 flex-row items-center rounded-full border border-border px-4"
-          >
-            <PhoneOff size={12} color={COLORS.mutedForeground} />
-            <Text className="text-xs text-muted-foreground ml-1">End</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-        <>
-          {engineError && (
-            <View className="rounded-2xl border border-destructive/40 bg-destructive/10 px-4 py-3 mb-3">
-              <Text className="text-sm leading-relaxed" style={{ color: COLORS.destructive }}>
-                {engineError}
-              </Text>
-              <View className="mt-3 flex-row gap-2">
-                {phase !== 'phase-1-setup' && (
-                  <TouchableOpacity
-                    accessibilityRole="button"
-                    onPress={reconnect}
-                    className="h-11 justify-center rounded-full bg-primary px-5"
-                  >
-                    <Text className="text-sm font-bold text-primary-foreground">Reconnect</Text>
-                  </TouchableOpacity>
-                )}
-                <TouchableOpacity
-                  accessibilityRole="button"
-                  onPress={onRestart}
-                  className="h-11 justify-center rounded-full border border-border px-5"
-                >
-                  <Text className="text-sm font-semibold text-foreground">Start over</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-          <View
-            className="rounded-2xl border border-border bg-surface overflow-hidden mb-3"
-            style={{ flex: 1, flexShrink: 1, minHeight: 0 }}
-          >
-            <ScrollView ref={scrollRef} className="flex-1 px-4 py-4" onContentSizeChange={scrollToEnd}>
-              {gemini.messages.map((m, i) => {
-                const speaker = m.speaker ?? (m.type === 'user_message' ? 'you' : 'coach');
-                const isMine = speaker === 'you';
-                const meta = SPEAKER_META[speaker] ?? SPEAKER_META.coach;
-                const label = m.name ?? meta.name;
-                return (
-                  <View key={i} className={`mb-3 ${isMine ? 'items-end' : 'items-start'}`}>
-                    <Text className="text-[10px] font-semibold mb-1 px-1" style={{ color: meta.color }}>{label}</Text>
-                    <View className={`rounded-2xl px-4 py-2.5 max-w-[85%] ${
-                      isMine ? 'bg-primary rounded-br-sm' : 'bg-surface-2 rounded-bl-sm'
-                    }`}>
-                      <Text className={`text-sm ${isMine ? 'text-primary-foreground' : 'text-foreground'}`}>
-                        {m.message.content || '...'}
-                      </Text>
-                    </View>
-                  </View>
-                );
-              })}
-              {/* Coach's in-flight turn, streamed as it's spoken. Re-renders as
-                  a normal bubble above once the turn completes. */}
-              {gemini.liveAssistantText ? (
-                <View className="mb-3 items-start">
-                  <Text className="text-[10px] font-semibold mb-1 px-1" style={{ color: SPEAKER_META.coach.color }}>
-                    {SPEAKER_META.coach.name}
-                  </Text>
-                  <View className="rounded-2xl rounded-bl-sm px-4 py-2.5 max-w-[85%] bg-surface-2 opacity-80">
-                    <Text className="text-sm text-foreground">{gemini.liveAssistantText}</Text>
-                  </View>
-                </View>
-              ) : null}
-              {/* Speech Lab take: the user's words stream in as they speak. */}
-              {liveTakeText ? (
-                <View className="mb-3 items-end">
-                  <Text className="text-[10px] font-semibold mb-1 px-1" style={{ color: SPEAKER_META.you.color }}>
-                    {SPEAKER_META.you.name}
-                  </Text>
-                  <View className="rounded-2xl rounded-br-sm px-4 py-2.5 max-w-[85%] bg-primary opacity-90">
-                    <Text className="text-sm text-primary-foreground">{liveTakeText}</Text>
-                  </View>
-                </View>
-              ) : null}
-              {inTake ? (
-                <Text className="text-[11px] mb-4 px-1" style={{ color: COLORS.engagement }}>
-                  {takeEnding
-                    ? 'Wrapping up your take…'
-                    : listenReady
-                    ? 'Your coach is listening in silence — the floor is yours.'
-                    : 'Opening the floor…'}
-                </Text>
-              ) : null}
-            </ScrollView>
-            <View className="border-t border-border bg-surface-2 px-4 py-2.5">
-              {nudge ? (
-                <View accessibilityLiveRegion="polite" className="flex-row items-center justify-between gap-3">
-                  <Text
-                    className="flex-1 text-sm font-medium"
-                    style={{ color: nudge === 'your-turn' ? COLORS.engagement : COLORS.primary }}
-                  >
-                    {MIC_NUDGE_TEXT[nudge]}
-                  </Text>
-                  {nudge === 'muted' && (
-                    <TouchableOpacity
-                      accessibilityRole="button"
-                      onPress={gemini.unmute}
-                      className="h-11 justify-center rounded-full border border-border px-5"
-                    >
-                      <Text className="text-sm font-semibold text-foreground">Unmute</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              ) : (
-                <Text className="text-xs text-muted-foreground" numberOfLines={3}>{copy.hint[phase]}</Text>
-              )}
-              {inTake && (
-                <TouchableOpacity
-                  accessibilityRole="button"
-                  accessibilityLabel="Finish this take"
-                  onPress={endTake}
-                  disabled={takeEnding}
-                  className={`mt-2 h-11 flex-row items-center justify-center rounded-full border border-primary/60 ${takeEnding ? 'opacity-50' : ''}`}
-                >
-                  <Check size={16} color={COLORS.primary} />
-                  <Text className="ml-1.5 text-sm font-semibold text-primary">Finish take</Text>
-                </TouchableOpacity>
-              )}
+                <Text className="text-sm font-semibold text-foreground">Start over</Text>
+              </TouchableOpacity>
             </View>
           </View>
-
-          {(cameraGranted || user?.persona === 'b2b_autism_user') && <View className="mb-2" style={{ zIndex: 10, elevation: 10 }}>
-            <EmotionPanel
-              active={active}
-              cameraGranted={cameraGranted}
-              lastFaceAtRef={lastFaceAtRef}
-              cameraRef={cameraRef}
-              bridgeRef={bridgeRef}
-              onMetrics={handleFaceMetrics}
-              onCameraReady={() => setCameraReady(true)}
-            />
-          </View>}
-        </>
-    </View>
-  );
-};
-
-const SpeakingRing = ({ active, children }: { active: boolean; children: React.ReactNode }) => {
-  const pulse = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!active) {
-      pulse.stopAnimation();
-      pulse.setValue(0);
-      return;
-    }
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, { toValue: 1, duration: 700, useNativeDriver: true }),
-        Animated.timing(pulse, { toValue: 0, duration: 700, useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [active, pulse]);
-
-  const scale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.35] });
-  const opacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.5, 0] });
-
-  return (
-    <View className="items-center justify-center">
-      {active && (
-        <Animated.View
-          style={{
-            position: 'absolute',
-            width: 40,
-            height: 40,
-            borderRadius: 20,
-            backgroundColor: COLORS.primary,
-            transform: [{ scale }],
-            opacity,
-          }}
-        />
-      )}
-      {children}
+        ) : nudge ? (
+          <Text
+            accessibilityLiveRegion="polite"
+            className={`text-center text-sm font-medium ${nudge === 'your-turn' ? 'text-engagement' : 'text-comfort'}`}
+          >
+            {MIC_NUDGE_TEXT[nudge]}
+          </Text>
+        ) : null}
+      </CallStage>
     </View>
   );
 };

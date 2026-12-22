@@ -22,6 +22,8 @@ interface Props {
   showLength: boolean;
   length: LessonLength;
   onLengthChange: (len: LessonLength) => void;
+  /** Child sessions: the camera is the carer's decision, made in the portal. */
+  showCamera?: boolean;
   camera: boolean;
   onCameraChange: (on: boolean) => void;
   onReady: (opts: { camera: boolean }) => void;
@@ -29,7 +31,7 @@ interface Props {
 }
 
 export const Preflight = ({
-  title, focus, note, showLength, length, onLengthChange, camera, onCameraChange, onReady, onBack,
+  title, focus, note, showLength, length, onLengthChange, showCamera = true, camera, onCameraChange, onReady, onBack,
 }: Props) => {
   const [, requestCamera] = useCameraPermissions();
   const [asking, setAsking] = useState(false);
@@ -108,7 +110,7 @@ export const Preflight = ({
         </View>
       )}
 
-      <View className="mt-5 flex-row items-start rounded-2xl border border-border bg-surface p-5">
+      {showCamera && <View className="mt-5 flex-row items-start rounded-2xl border border-border bg-surface p-5">
         <Camera size={20} color={COLORS.primary} />
         <View className="mx-4 flex-1">
           <Text className="text-sm font-semibold text-foreground">Let Alex see how you come across</Text>
@@ -123,7 +125,7 @@ export const Preflight = ({
           trackColor={{ false: COLORS.muted, true: COLORS.primary }}
           thumbColor={COLORS.white}
         />
-      </View>
+      </View>}
 
       {micBlocked && (
         <View className="mt-5 rounded-2xl border border-destructive/50 bg-destructive/10 p-5" accessibilityLiveRegion="assertive">

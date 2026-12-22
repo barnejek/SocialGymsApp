@@ -75,6 +75,9 @@ export interface SessionFeedback {
   didWell: string;
   tryNext: string;
   improvement: string;
+  /** The same moment in both tries, in the user's words. Check with recap.verbatim() before showing. */
+  quoteBefore?: string | null;
+  quoteAfter?: string | null;
 }
 
 export interface CompleteSessionInput {

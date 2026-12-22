@@ -48,7 +48,7 @@ export const PHASE_SHORT_LABEL: Record<TrinityPhase, string> = {
   "phase-2-convo-1": "First try",
   "phase-3-feedback-1": "Feedback",
   "phase-4-reversal": "Demo",
-  "phase-5-convo-2": "Try again",
+  "phase-5-convo-2": "Second try",
   "phase-6-final": "Debrief",
   scoring: "Done",
 };

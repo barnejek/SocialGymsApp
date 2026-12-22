@@ -3,7 +3,7 @@ import { Animated, Pressable, Text, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import { Check, Flame, Snowflake, Sunrise } from 'lucide-react-native';
-import { ProgressRing, RING_COLORS } from './ProgressRing';
+import { RING_COLORS } from './ProgressRing';
 import type { AchievementDef, QuestDef, RewardPayload } from '../../lib/gamification';
 import { xpReasonLabel } from '../../lib/gamification';
 
@@ -15,7 +15,7 @@ import { xpReasonLabel } from '../../lib/gamification';
 // stage, success notification on the celebration stage.
 // ---------------------------------------------------------------------------
 
-type StageId = 'scores' | 'xp' | 'streak' | 'quests' | 'celebration' | 'achievements';
+type StageId = 'xp' | 'streak' | 'quests' | 'celebration' | 'achievements';
 
 const MASTERY_NAME = ['', 'Bronze', 'Silver', 'Gold'] as const;
 
@@ -110,7 +110,7 @@ export const RewardSequence = ({
   const reducedMotion = useReducedMotion();
 
   const stages = useMemo<StageId[]>(() => {
-    const s: StageId[] = ['scores', 'xp'];
+    const s: StageId[] = ['xp'];
     if (STREAK_COPY[rewards.streakEvent](rewards)) s.push('streak');
     if (rewards.questsCompleted.length > 0) s.push('quests');
     if (rewards.leveledUp || rewards.masteryAfter > rewards.masteryBefore) s.push('celebration');
@@ -144,7 +144,7 @@ export const RewardSequence = ({
 
   // Auto-advance timer per stage (first stage gets longer to breathe).
   useEffect(() => {
-    const ms = stage === 'scores' ? 2600 : stage === 'celebration' ? 2400 : 1400;
+    const ms = stage === 'celebration' ? 2400 : stage === 'xp' ? 2000 : 1400;
     const id = setTimeout(advance, ms);
     return () => clearTimeout(id);
   }, [stage, advance]);
@@ -164,39 +164,6 @@ export const RewardSequence = ({
       style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
     >
       <View className="w-full max-w-sm items-center justify-center" style={{ minHeight: 320 }}>
-        {stage === 'scores' && (
-          <View className="items-center">
-            <Text className="text-xs uppercase tracking-[3px] text-primary">Session score</Text>
-            <View className="mt-6">
-              <ProgressRing
-                value={rewards.composite}
-                size={160}
-                stroke={11}
-                animate={!reducedMotion}
-                label={`Composite score ${rewards.composite}`}
-              >
-                <Text className="text-5xl font-semibold text-foreground tabular-nums">
-                  <CountUp to={rewards.composite} instant={reducedMotion} />
-                </Text>
-                <Text className="text-[10px] text-muted-foreground">/100</Text>
-              </ProgressRing>
-            </View>
-            <View className="mt-6 flex-row gap-6">
-              {(
-                [
-                  ['Engagement', rewards.scores.best.engagement],
-                  ['Comfort', rewards.scores.best.comfort],
-                  ['Openness', rewards.scores.best.openness],
-                ] as const
-              ).map(([label, v]) => (
-                <Text key={label} className="text-xs text-muted-foreground">
-                  {label} <Text className="tabular-nums text-foreground">{v}</Text>
-                </Text>
-              ))}
-            </View>
-          </View>
-        )}
-
         {stage === 'xp' && (
           <View className="items-center">
             <Text className="text-xs uppercase tracking-[3px] text-primary">Experience</Text>

@@ -657,7 +657,7 @@ Then, in a few natural sentences:
 1. Compare take 1 and take 2 directly on today's focus — quote the line that changed. If the measured pace or the filler count moved, say the numbers plainly. If the camera read moved, say that too.
 2. Name the single biggest improvement and what it will do for the real audience.
 3. If take 2 did not improve, say so honestly and kindly, and name the one thing to fix in the next rehearsal.
-4. Give ONE piece of rehearsal homework as a concrete plan${brief?.daysUntil != null ? ` that fits the time left (the speech is ${brief.daysUntil === 0 ? "today" : brief.daysUntil === 1 ? "tomorrow" : `in ${brief.daysUntil} days`})` : ""} — when they will rehearse and exactly what, e.g. "Every morning until the speech, deliver just this section out loud, standing, twice — and record the second one."
+4. Give ONE piece of rehearsal homework. Start with exactly "Your homework is this:" and then ONE sentence, a concrete plan${brief?.daysUntil != null ? ` that fits the time left (the speech is ${brief.daysUntil === 0 ? "today" : brief.daysUntil === 1 ? "tomorrow" : `in ${brief.daysUntil} days`})` : ""} — when they will rehearse and exactly what, e.g. "Your homework is this: every morning until the speech, deliver just this section out loud, standing, twice — and record the second one."
 5. Then give them their Golden Rule: one short, memorable line to carry on stage, maximum 12 words. Say it clearly: "Your Golden Rule is this: …"
 End warmly right after the Golden Rule. Nothing more — the Golden Rule is always the LAST thing you say.`;
 

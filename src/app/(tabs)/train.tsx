@@ -7,6 +7,7 @@ import { useAuth } from '../../components/AuthProvider';
 import { useGamification } from '../../components/GamificationProvider';
 import { completeSession, skillForTopic } from '../../lib/gamification';
 import { hasUserSpeech } from '../../lib/phaseMachine';
+import { childCameraAllowed } from '../../lib/childCamera';
 import { scoreConversation } from '../../lib/chat';
 import { situationForTopic } from '../../lib/share';
 import { Preflight } from '../../components/social-gyms/Preflight';
@@ -167,12 +168,13 @@ export default function Index() {
     setStage('session');
   };
 
-  // The child flow has no extra screen to read: permissions are asked for on
-  // "Start Game!", with the carer holding the phone.
+  // The child flow has no extra screen to read: the microphone is asked for on
+  // "Start Game!", with the carer holding the phone. The camera is only used if
+  // a carer turned it on in the carer portal, and is never asked for here.
   const startChildSession = async () => {
     const mic = await requestRecordingPermissionsAsync().catch(() => null);
     if (!mic?.granted) { setStage('ready'); return; } // explains how to turn it on
-    const cam = await Camera.requestCameraPermissionsAsync().catch(() => null);
+    const cam = (await childCameraAllowed()) ? await Camera.getCameraPermissionsAsync().catch(() => null) : null;
     startSession({ camera: cam?.granted === true });
   };
 
@@ -314,9 +316,10 @@ export default function Index() {
           showLength={!isSpeechTopic(sessionTopic) && !isChild}
           length={lessonLength}
           onLengthChange={setLessonLength}
-          camera={wantCamera}
+          showCamera={!isChild}
+          camera={!isChild && wantCamera}
           onCameraChange={setWantCamera}
-          onReady={startSession}
+          onReady={isChild ? () => { void startChildSession(); } : startSession}
           onBack={backToSetup}
         />
       )}
