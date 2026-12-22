@@ -36,7 +36,8 @@ export const quickContent = (s: Situation): SituationContent => SITUATION_CONTEN
 
 /** Words the user really said, ready for a prompt or a quote. Null when there's nothing to work with. */
 export const usableWords = (transcript: string): string | null => {
-  const t = transcript.replace(/\s+/g, " ").trim();
+  // Fragments arrive with stray punctuation at the seams ("bear with me. .").
+  const t = transcript.replace(/\s+/g, " ").replace(/(?:\s+[.,!?])+$/, "").trim();
   return /\p{L}{2,}/u.test(t) ? t.slice(0, MAX_WORDS_CHARS) : null;
 };
 
@@ -50,6 +51,11 @@ export const clipQuote = (text: string, max = 220): string => {
 const sceneOf = (c: SituationContent) =>
   `${c.scene}${c.line ? ` The other person says: "${c.line}"` : ""} Their job: ${c.task}`;
 
+/** Keeps the advice pointed at what works here, instead of whatever the model comes up with. */
+const compassOf = (s: Situation, c: SituationContent) =>
+  `What works here: ${s.line} A strong answer, for your eyes only (never quote it or hint that it exists): "${c.example.after}"
+A coach's note to someone else in the same spot, to show the kind of advice that helps: "${c.example.coach}"`;
+
 const RULES = `- Speak English, in plain spoken words. No greeting, no lists, no praise you can't back up.
 - You only know their WORDS. Never comment on, or give advice about, voice, tone, speed, confidence, breathing, face or pauses.
 - The words come from automatic transcription. If one looks garbled, ignore that word; never quote or correct it.`;
@@ -59,6 +65,7 @@ export const QUICK_LISTEN_PROMPT = "Listen silently. Do not reply.";
 
 export const quickFeedbackPrompt = (s: Situation, words: string): string => `You are Alex, a warm, direct conversation coach. Someone is trying one line out loud, for the first time.
 Situation: ${s.title}. ${sceneOf(quickContent(s))}
+${compassOf(s, quickContent(s))}
 
 What they said: "${words}"
 
@@ -72,6 +79,7 @@ ${RULES}`;
 
 export const quickVerdictPrompt = (s: Situation, first: string, second: string): string => `You are Alex, a warm, direct conversation coach. Someone just said the same line twice, with one piece of advice in between.
 Situation: ${s.title}. ${sceneOf(quickContent(s))}
+${compassOf(s, quickContent(s))}
 
 First try: "${first}"
 Second try: "${second}"
