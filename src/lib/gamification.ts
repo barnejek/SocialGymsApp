@@ -238,6 +238,67 @@ export async function setAdultAttestation(): Promise<void> {
   if (error) throw new Error(`gam_set_adult_attestation failed: ${error.message}`);
 }
 
+// ── What to train next / which skill a topic feeds ───────────────────────────
+
+/** The gym skill a topic counts toward, with current mastery. Null = not gamified. */
+export function skillForTopic(
+  state: Pick<GamificationState, "skills" | "skillProgress"> | null | undefined,
+  topicId: string,
+): { skill: SkillDef; mastery: number } | null {
+  const skill = state?.skills.find((s) => s.topic_id === topicId);
+  if (!state || !skill) return null;
+  const mastery = state.skillProgress.find((p) => p.skill_id === skill.id)?.mastery ?? 0;
+  return { skill, mastery };
+}
+
+/**
+ * One recommendation so nobody has to browse a tree to do today's session:
+ * lowest mastery first, then lowest tier, then the one left alone longest.
+ * Adult paths are only suggested by the user choosing them, never by us.
+ */
+export function nextSkill(
+  state: Pick<GamificationState, "skills" | "paths" | "skillProgress"> | null | undefined,
+): { skill: SkillDef; mastery: number } | null {
+  if (!state) return null;
+  const progress = toProgressMap(state.skillProgress);
+  const pathOf = (id: string) => state.paths.find((p) => p.id === id);
+  const lastTrained = (id: string) => {
+    const at = progress[id]?.last_trained_at;
+    return at ? new Date(at).getTime() : 0;
+  };
+  const open = state.skills
+    .filter(
+      (s) =>
+        s.topic_id !== null &&
+        !pathOf(s.path_id)?.requires_adult &&
+        isSkillUnlocked(s, state.skills, progress),
+    )
+    .map((skill) => ({ skill, mastery: progress[skill.id]?.mastery ?? 0 }))
+    .sort(
+      (a, b) =>
+        a.mastery - b.mastery ||
+        a.skill.tier - b.skill.tier ||
+        lastTrained(a.skill.id) - lastTrained(b.skill.id) ||
+        (pathOf(a.skill.path_id)?.sort ?? 0) - (pathOf(b.skill.path_id)?.sort ?? 0) ||
+        a.skill.sort - b.skill.sort,
+    );
+  return open[0] ?? null;
+}
+
+const XP_REASONS: Record<string, string> = {
+  session: "Session completed",
+  performance: "Performance",
+  first_of_day: "First session today",
+  first_on_skill: "New skill",
+  mastery_bronze: "Bronze reached",
+  mastery_silver: "Silver reached",
+  mastery_gold: "Gold reached",
+};
+
+/** The server sends reason codes ("first_of_day", "quest:beat-best"); people get words. */
+export const xpReasonLabel = (reason: string): string =>
+  XP_REASONS[reason] ?? (reason.startsWith("quest:") ? "Quest completed" : reason);
+
 // ── Pure display helpers (unit-tested; MUST mirror the Postgres functions) ───
 
 /** Level curve: cumulative XP to REACH level n = round(100 * n^1.5). Fresh user = level 0. */

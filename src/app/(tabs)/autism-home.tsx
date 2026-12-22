@@ -9,9 +9,6 @@ import { personaTheme } from '../../constants/themes';
 // Carer portal renders under the calm autism theme.
 const CALM = personaTheme('b2b_autism_user').colors;
 
-// Mock per-goal progress; in production this comes from session history.
-const GOAL_PROGRESS = [40, 85, 60];
-
 export default function AutismHomeScreen() {
   const { user, logout } = useAuth();
   const router = useRouter();
@@ -23,11 +20,11 @@ export default function AutismHomeScreen() {
       <ScrollView className="flex-1 px-6 pt-6">
         <View className="flex-row justify-between items-center mb-8">
           <View>
-            <Text className="text-3xl font-bold text-foreground">Welcome, {firstName}</Text>
-            <Text className="text-muted-foreground mt-1">Carer Portal & Session Prep</Text>
+            <Text className="text-3xl font-bold text-foreground">Today's learner: {firstName}</Text>
+            <Text className="text-muted-foreground mt-1">For carers: check this before you start</Text>
           </View>
           <TouchableOpacity onPress={logout} className="px-4 py-2 bg-surface rounded-full border border-border">
-            <Text className="text-xs text-foreground font-medium">Switch Persona</Text>
+            <Text className="text-xs text-foreground font-medium">Change mode</Text>
           </TouchableOpacity>
         </View>
 
@@ -35,12 +32,11 @@ export default function AutismHomeScreen() {
         <View className="bg-surface/50 border border-primary/30 rounded-2xl p-6 mb-6">
           <View className="flex-row items-center mb-4">
             <ShieldCheck color={CALM.primary} size={24} />
-            <Text className="text-foreground font-bold text-lg ml-2">Active Guardrails</Text>
+            <Text className="text-foreground font-bold text-lg ml-2">How the coach behaves</Text>
           </View>
           <Text className="text-muted-foreground text-sm mb-4 leading-relaxed">
-            The Trinity Engine is currently operating in <Text className="text-primary font-medium">NDBI Mode</Text>. 
-            All AI responses will be literal, avoid metaphors, and speak at a calm 0.8x pace. 
-            Eye contact tracking is strictly disabled to reduce sensory overload.
+            The coach speaks literally and slowly, avoids metaphors, and says what happens next. It never asks for eye
+            contact, and your child never sees a score.
           </Text>
         </View>
 
@@ -48,7 +44,7 @@ export default function AutismHomeScreen() {
         <View className="bg-surface border border-border rounded-2xl p-6 mb-8">
           <View className="flex-row items-center mb-4">
             <Heart color={CALM.primary} size={24} />
-            <Text className="text-foreground font-bold text-lg ml-2">Today's Focus (IEP)</Text>
+            <Text className="text-foreground font-bold text-lg ml-2">Goals to practice (example)</Text>
           </View>
           
           <View className="space-y-4">
@@ -59,9 +55,6 @@ export default function AutismHomeScreen() {
                 </View>
                 <View className="flex-1">
                   <Text className="text-foreground font-medium">{goal}</Text>
-                  <Text className="text-muted-foreground text-sm mt-1">
-                    Goal progress: {GOAL_PROGRESS[i] ?? 0}%
-                  </Text>
                 </View>
               </View>
             ))}

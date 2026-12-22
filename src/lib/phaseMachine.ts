@@ -25,6 +25,17 @@ export interface PhaseAdvance {
   kickoff?: string;
 }
 
+// ── Did anyone actually speak? ───────────────────────────────────────────────
+
+/**
+ * True when the user said something in this attempt. Silence must never be
+ * graded: the grader returns 5–15 for empty transcripts and the reward engine
+ * would hand out Bronze for a session that did not happen.
+ */
+export const hasUserSpeech = (
+  messages: Array<{ role: "user" | "assistant"; content: string }>
+): boolean => messages.some((m) => m.role === "user" && m.content.trim().length > 0);
+
 // ── Sentinel detection (English-only session — enforced in the prompt) ──────
 
 /** Phase 1 → 2: the coach closes the setup with "Whenever you're ready, go ahead." */

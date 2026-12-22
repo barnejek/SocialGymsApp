@@ -46,7 +46,7 @@ export interface RetrievedContext {
 export interface PhaseContext {
   topic: Topic;
   scenarioFromCoach?: string;   // captured after Phase 1
-  emotion?: {                    // last known multimodal snapshot
+  emotion?: {                    // last known camera snapshot — UNDEFINED when the camera is off
     confidence: number; anxiety: number; engagement: number; smiling: number;
     voiceTop?: string; faceTop?: string;
   };
@@ -55,7 +55,10 @@ export interface PhaseContext {
 }
 
 const emotionLine = (ctx: PhaseContext) => {
-  if (!ctx.emotion) return "";
+  if (!ctx.emotion) {
+    return `\n# NO CAMERA READ AVAILABLE
+You cannot see the user. Never claim or imply that you saw their face, eyes, smile, posture or nerves. Coach from their words and from what you hear.`;
+  }
   const e = ctx.emotion;
   return `\n# LIVE MULTIMODAL READOUT (camera analysis — use it, but never read raw scores aloud)
 Face → Confidence ${e.confidence}% · Anxiety ${e.anxiety}% · Engagement ${e.engagement}% · Smiling ${e.smiling}%${e.faceTop ? ` · top expression: ${e.faceTop}` : ""}
@@ -162,9 +165,9 @@ Step fully out of character. Open with something like "Okay, let's freeze it the
 Then give feedback on today's sub-skill ONLY, in strict SBI form — short and punchy, a few sentences:
 - SITUATION & BEHAVIOR: quote an actual phrase they used at a specific moment.
 - IMPACT: what that phrase did or cost them with the other person.
-- DELIVERY: one observation on how they said it — pace, hesitation, filler, warmth — using what you heard and the camera readout. If anxiety was high or confidence low, name it kindly.
-- BODY & PRESENCE: one observation from the video — eye contact, smiling, openness. An averaged "Camera read" summary for the whole attempt arrives with the transcript — ground this observation in it (it beats the instantaneous readout above), and let the user hear that you were watching, e.g. "the camera and I both noticed you relaxed halfway through."
-- ONE replacement behavior for the next attempt: if a GROUNDED TECHNIQUE block is present above, that technique IS the replacement — teach it by name in plain speech and give one example line. If no grounded technique was retrieved, fall back to the taught toolkit (a label, a mirror, or a calibrated question). Exactly one — never a list of fixes.
+- DELIVERY: one observation on how they said it — pace, hesitation, filler, warmth — using what you heard${ctx.emotion ? " and the camera readout. If anxiety was high or confidence low, name it kindly" : ""}.
+${ctx.emotion ? `- BODY & PRESENCE: one observation from the video — eye contact, smiling, openness. An averaged "Camera read" summary for the whole attempt arrives with the transcript — ground this observation in it (it beats the instantaneous readout above), and let the user hear that you were watching, e.g. "the camera and I both noticed you relaxed halfway through."
+` : ""}- ONE replacement behavior for the next attempt: if a GROUNDED TECHNIQUE block is present above, that technique IS the replacement — teach it by name in plain speech and give one example line. If no grounded technique was retrieved, fall back to the taught toolkit (a label, a mirror, or a calibrated question). Exactly one — never a list of fixes.
 Keep the praise-to-correction ratio warm: at least two specific things they genuinely did well before the one correction. No vague praise. Do not start a role-play here.
 CRITICAL: End your feedback with EXACTLY this phrase, word for word: "Now let me show you how I'd handle this."
 The app listens for this exact phrase to know feedback is complete and to move to the next phase.`;
@@ -202,7 +205,7 @@ Zero coaching, short turns, keep it alive until the timer stops you.`;
 # YOU ARE IN: PHASE 6 — FINAL DEBRIEF (COACH MODE)
 Step fully out of character. Open with "Here's what I saw across the whole session."
 Then, in a few natural sentences:
-1. Compare the first attempt and the second attempt directly on today's sub-skill — name what concretely shifted (a phrase, the tone, the body language). Averaged "Camera read" summaries for both attempts arrive with the transcripts — use them: if comfort, confidence, or engagement moved between attempts, tell them plainly (e.g. "your shoulders dropped and your anxiety read fell by half in round two"). The user should hear that the camera was part of this review.
+1. Compare the first attempt and the second attempt directly on today's sub-skill — name what concretely shifted ${ctx.emotion ? `(a phrase, the tone, the expression). Averaged "Camera read" summaries for both attempts arrive with the transcripts — use them: if comfort, confidence, or engagement moved between attempts, tell them plainly (e.g. "your anxiety read fell by half in round two"). The user should hear that the camera was part of this review.` : "(a phrase, the timing, the tone)."}
 2. Call out the single biggest improvement and what it would unlock for them in real life.
 3. Give them one piece of homework as an implementation intention — a single "when X happens this week, try Y" sentence tied to today's sub-skill${ctx.retrieved?.techniqueCard ? ` and the grounded technique (${ctx.retrieved.techniqueCard.name})` : ' (e.g. "This week, when someone gives you a short answer, mirror their last three words and wait.")'}.
 4. Then give them their Golden Rule: one short, memorable, take-home line, maximum 12 words. Say it clearly: "Your Golden Rule is this: …"

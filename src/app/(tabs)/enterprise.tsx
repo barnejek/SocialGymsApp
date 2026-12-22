@@ -15,11 +15,15 @@ export default function EnterprisePortalScreen() {
         <View className="flex-row justify-between items-center mb-6">
           <View>
             <Text className="text-3xl font-bold text-foreground">Enterprise Portal</Text>
-            <Text className="text-muted-foreground mt-1">{user?.company || 'Acme Corp'}</Text>
+            <Text className="text-muted-foreground mt-1">{user?.company || 'Example organization'}</Text>
           </View>
           <TouchableOpacity onPress={logout} className="px-4 py-2 bg-surface rounded-full border border-border">
-            <Text className="text-xs text-foreground font-medium">Switch Persona</Text>
+            <Text className="text-xs text-foreground font-medium">Change mode</Text>
           </TouchableOpacity>
+        </View>
+
+        <View className="mb-6 rounded-xl border border-primary/40 bg-primary/10 px-4 py-3">
+          <Text className="text-sm text-foreground">Example data. This shows what reporting will look like; no real people are in it.</Text>
         </View>
 
         {/* Segmented Control */}
@@ -56,11 +60,11 @@ export default function EnterprisePortalScreen() {
             <View className="bg-surface border border-border rounded-xl p-6 mb-6">
               <View className="flex-row items-center mb-4">
                 <AlertTriangle size={24} color={COLORS.primary} />
-                <Text className="text-foreground font-bold text-lg ml-2">Top Corporate Weakness</Text>
+                <Text className="text-foreground font-bold text-lg ml-2">Hardest skill</Text>
               </View>
               <Text className="text-foreground font-medium text-lg">Conflict Resolution</Text>
               <Text className="text-muted-foreground mt-2 leading-relaxed">
-                Aggregated data shows employees struggle most with de-escalating angry clients. Recommending a mandatory module rollout for Q3.
+                In this example, teams find de-escalating angry clients hardest, so the portal suggests that module first.
               </Text>
             </View>
           </View>

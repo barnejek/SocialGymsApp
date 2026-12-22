@@ -1,171 +1,139 @@
-import React from 'react';
-import { View, Text, Pressable, ScrollView } from 'react-native';
-import { Image } from 'expo-image';
-import { Button } from '../ui/Button';
-import { topics, type SpeechBrief, type TopicId } from '../../lib/topics';
+import React, { type ReactNode } from 'react';
+import { Pressable, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Check, Mic, PenLine, type LucideIcon } from 'lucide-react-native';
+import { SITUATIONS, SITUATION_GROUPS } from '../../lib/share';
 import { isSpeechBriefReady } from '../../lib/speech';
+import type { SpeechBrief, TopicId } from '../../lib/topics';
 import { SpeechSetup } from './SpeechSetup';
-import { LESSON_LENGTHS, type LessonLength } from '../../lib/phases';
-import { Coffee, Users, Flame, Megaphone, Check, Clock, Mic } from 'lucide-react-native';
 import { COLORS } from '../../constants/colors';
 
-const iconFor = (icon: string) => {
-  if (icon === "users") return Users;
-  if (icon === "flame") return Flame;
-  if (icon === "megaphone") return Megaphone;
-  return Coffee;
-};
+/** Minimum characters before a custom scenario is considered usable (same as web). */
+export const CUSTOM_SCENARIO_MIN_CHARS = 15;
+const CUSTOM_SCENARIO_MAX_CHARS = 400;
 
 interface Props {
   selected: TopicId | null;
   onSelect: (id: TopicId) => void;
+  customText: string;
+  onCustomTextChange: (text: string) => void;
   speechBrief: SpeechBrief;
   onSpeechBriefChange: (brief: SpeechBrief) => void;
-  length: LessonLength;
-  onLengthChange: (len: LessonLength) => void;
+  /** Continue from a filled-in form (custom, speech). */
   onContinue: () => void;
+  /** Catalog situations go straight to the pre-session screen. */
+  onPick: (id: TopicId) => void;
+  /** Dating lives behind the 18+ gate in the Skills tab, never in this list. */
+  onOpenDating: () => void;
 }
 
+const FormCard = ({
+  icon: Icon, title, body, open, onOpen, children,
+}: {
+  icon: LucideIcon; title: string; body: string; open: boolean; onOpen: () => void; children: ReactNode;
+}) => (
+  <View className={`mb-3 rounded-2xl border bg-surface ${open ? 'border-primary' : 'border-border'}`}>
+    <Pressable
+      onPress={onOpen}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      className="flex-row items-start p-5"
+    >
+      <View className={`mr-4 h-11 w-11 items-center justify-center rounded-xl ${open ? 'bg-primary' : 'bg-muted'}`}>
+        <Icon size={20} color={open ? COLORS.primaryForeground : COLORS.foreground} />
+      </View>
+      <View className="flex-1">
+        <Text className="text-base font-semibold text-foreground">{title}</Text>
+        <Text className="mt-1 text-sm leading-relaxed text-muted-foreground">{body}</Text>
+      </View>
+      {open && <Check size={18} color={COLORS.primary} />}
+    </Pressable>
+    {open && children}
+  </View>
+);
+
 export const ScenarioPicker = ({
-  selected,
-  onSelect,
-  speechBrief,
-  onSpeechBriefChange,
-  length,
-  onLengthChange,
-  onContinue,
+  selected, onSelect, customText, onCustomTextChange, speechBrief, onSpeechBriefChange, onContinue, onPick, onOpenDating,
 }: Props) => {
-  const speechSelected = selected === 'speech';
-  const canContinue = !!selected && !(speechSelected && !isSpeechBriefReady(speechBrief));
+  const customOpen = selected === 'custom';
+  const speechOpen = selected === 'speech';
+  const customTooShort = customText.trim().length < CUSTOM_SCENARIO_MIN_CHARS;
+  const ready = customOpen ? !customTooShort : speechOpen ? isSpeechBriefReady(speechBrief) : false;
+
+  const continueButton = (
+    <TouchableOpacity
+      onPress={onContinue}
+      disabled={!ready}
+      accessibilityRole="button"
+      className={`h-12 items-center justify-center rounded-full bg-primary ${ready ? '' : 'opacity-40'}`}
+    >
+      <Text className="font-bold text-primary-foreground">Continue</Text>
+    </TouchableOpacity>
+  );
+
   return (
-    <View className="w-full bg-background py-8 px-6">
-      <View className="items-center mb-6">
-        <Image 
-          source={require('../../../assets/images/sg_app_small.png')} 
-          style={{ width: 48, height: 48, marginBottom: 16 }}
-          contentFit="contain"
-        />
-        <Text className="text-3xl font-semibold tracking-tight text-foreground text-center">
-          What do you want to train?
-        </Text>
-        <Text className="mt-3 text-base text-muted-foreground text-center px-4">
-          Pick a topic. Your coach will invent a real situation, watch you handle it,
-          then show you another way.
-        </Text>
-      </View>
-
-      {/* Lesson length */}
-      <View className="mt-4 flex-col items-center mb-8">
-        <View className="flex-row items-center mb-3">
-          <Clock size={14} color={COLORS.mutedForeground} />
-          <Text className="ml-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            How long do you want to train?
-          </Text>
-        </View>
-        
-        <View className="flex-row rounded-full border border-border bg-surface p-1">
-          {LESSON_LENGTHS.map((len) => {
-            const active = length === len;
-            return (
-              <Pressable
-                key={len}
-                onPress={() => onLengthChange(len)}
-                className={`rounded-full px-5 py-2 ${active ? 'bg-primary' : 'bg-transparent'}`}
-              >
-                <Text className={`text-sm font-semibold ${
-                  active ? "text-primary-foreground" : "text-muted-foreground"
-                }`}>
-                  {len} min
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
-
-      {/* Speech Lab — rehearse a real upcoming speech, section by section */}
-      <View
-        className={`w-full rounded-2xl border mb-4 ${
-          speechSelected ? 'bg-surface-2 border-primary' : 'bg-surface border-border'
-        }`}
-      >
-        <Pressable
-          onPress={() => onSelect('speech')}
-          accessibilityRole="button"
-          accessibilityState={{ selected: speechSelected }}
-          className="flex-row items-start p-5"
-        >
-          <View
-            className={`h-12 w-12 items-center justify-center rounded-xl mr-4 ${
-              speechSelected ? 'bg-primary' : 'bg-muted'
-            }`}
-          >
-            <Mic size={20} color={speechSelected ? COLORS.primaryForeground : COLORS.foreground} />
-          </View>
-          <View className="flex-1">
-            <View className="flex-row items-center justify-between mb-1">
-              <Text className="text-lg font-semibold text-foreground">Rehearse a speech</Text>
-              {speechSelected ? (
-                <Check size={16} color={COLORS.primary} />
-              ) : (
-                <Text className="text-[10px] uppercase tracking-wider text-primary">Speech Lab</Text>
-              )}
-            </View>
-            <Text className="text-sm text-foreground/80">
-              A real speech coming up? Rehearse the opening, the core message, the close or the whole
-              thing — your coach listens in silence, then coaches your words, pace and filler words.
-            </Text>
-          </View>
-        </Pressable>
-        {speechSelected && <SpeechSetup brief={speechBrief} onChange={onSpeechBriefChange} />}
-      </View>
-
-      <View className="flex-col space-y-4">
-        {topics.filter(t => t.persona === 'b2c_user').map((s) => {
-          const Icon = iconFor(s.icon);
-          const isSelected = selected === s.id;
-          
-          return (
-            <Pressable
-              key={s.id}
-              onPress={() => onSelect(s.id)}
-              className={`flex-row w-full items-start rounded-2xl border p-5 mb-4 ${
-                isSelected ? 'bg-surface-2 border-primary' : 'bg-surface border-border'
-              }`}
-            >
-              <View
-                className={`h-12 w-12 items-center justify-center rounded-xl mr-4 ${
-                  isSelected ? "bg-primary" : "bg-muted"
-                }`}
-              >
-                <Icon size={20} color={isSelected ? COLORS.primaryForeground : COLORS.foreground} />
-              </View>
-              <View className="flex-1">
-                <View className="flex-row items-center justify-between mb-1">
-                  <Text className="text-lg font-semibold text-foreground">{s.shortLabel}</Text>
-                  {isSelected && <Check size={16} color={COLORS.primary} />}
-                </View>
-                <Text className="text-sm text-foreground/80">{s.description}</Text>
-              </View>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      <Text className="mt-6 mb-8 text-center text-xs text-muted-foreground">
-        All sessions are AI-simulated. No real person is on the other end.
+    <View className="px-6 pb-12 pt-6">
+      <Text className="text-3xl font-bold text-foreground">What do you want to rehearse?</Text>
+      <Text className="mb-6 mt-2 text-base leading-relaxed text-muted-foreground">
+        Bring your own situation, or pick one and Alex will set the scene.
       </Text>
 
-      <View className="items-center mb-8">
-        <Button
-          size="lg"
-          disabled={!canContinue}
-          onPress={onContinue}
-          className={`w-full max-w-sm rounded-full ${!canContinue ? 'opacity-40' : ''}`}
-        >
-          Let's go
-        </Button>
-      </View>
+      <FormCard
+        icon={PenLine}
+        title="My own situation"
+        body="Describe it in a sentence or two. Alex plays the other person."
+        open={customOpen}
+        onOpen={() => onSelect('custom')}
+      >
+        <View className="px-5 pb-5">
+          <TextInput
+            value={customText}
+            onChangeText={(t) => onCustomTextChange(t.slice(0, CUSTOM_SCENARIO_MAX_CHARS))}
+            multiline
+            accessibilityLabel="Describe your situation"
+            placeholder="I need to tell my landlord the rent increase is too much. He's friendly but never backs down."
+            placeholderTextColor={COLORS.mutedForeground}
+            className="rounded-xl border border-border bg-surface-2 px-3 py-2.5 text-base text-foreground"
+            style={{ minHeight: 96, textAlignVertical: 'top' }}
+          />
+          <Text className="mb-4 mt-2 text-xs text-muted-foreground">
+            {customTooShort ? 'A sentence is enough.' : 'Alex will set the scene from this.'}
+          </Text>
+          {continueButton}
+        </View>
+      </FormCard>
+
+      <FormCard
+        icon={Mic}
+        title="A speech"
+        body="Rehearse the opening, the core, the close or the whole thing. Alex listens in silence, then coaches your words, pace and filler words."
+        open={speechOpen}
+        onOpen={() => onSelect('speech')}
+      >
+        <SpeechSetup brief={speechBrief} onChange={onSpeechBriefChange} />
+        <View className="px-5 pb-5">{continueButton}</View>
+      </FormCard>
+
+      {SITUATION_GROUPS.map((g) => (
+        <View key={g.id} className="mt-6">
+          <Text className="mb-3 text-sm font-medium text-muted-foreground">{g.label}</Text>
+          {SITUATIONS.filter((s) => s.group === g.id).map((s) => (
+            <TouchableOpacity
+              key={s.slug}
+              onPress={() => onPick(s.topicId)}
+              accessibilityRole="button"
+              accessibilityLabel={`${s.title}. ${s.line}`}
+              className="mb-2.5 rounded-2xl border border-border bg-surface px-5 py-4"
+            >
+              <Text className="text-base font-semibold text-foreground">{s.title}</Text>
+              <Text className="mt-0.5 text-sm text-muted-foreground">{s.line}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      ))}
+
+      <TouchableOpacity onPress={onOpenDating} accessibilityRole="button" className="mt-4 items-center py-3">
+        <Text className="text-sm text-muted-foreground">Dating situations are in Skills (18+)</Text>
+      </TouchableOpacity>
     </View>
   );
 };

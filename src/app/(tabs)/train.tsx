@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { ScrollView, View, BackHandler, TouchableOpacity, Text } from 'react-native';
-import { useCameraPermissions } from 'expo-camera';
+import { BackHandler, ScrollView, View } from 'react-native';
+import { Camera } from 'expo-camera';
 import { requestRecordingPermissionsAsync } from 'expo-audio';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import { Swords } from 'lucide-react-native';
 import { useAuth } from '../../components/AuthProvider';
-import { useGamification, progressMapOf } from '../../components/GamificationProvider';
-import { completeSession } from '../../lib/gamification';
-import { ScenarioPicker } from '../../components/social-gyms/ScenarioPicker';
+import { useGamification } from '../../components/GamificationProvider';
+import { completeSession, skillForTopic } from '../../lib/gamification';
+import { hasUserSpeech } from '../../lib/phaseMachine';
+import { scoreConversation } from '../../lib/chat';
+import { situationForTopic } from '../../lib/share';
+import { Preflight } from '../../components/social-gyms/Preflight';
+import { CUSTOM_SCENARIO_MIN_CHARS, ScenarioPicker } from '../../components/social-gyms/ScenarioPicker';
 import { AutismScenarioPicker } from '../../components/social-gyms/AutismScenarioPicker';
 import { EnterpriseScenarioPicker } from '../../components/social-gyms/EnterpriseScenarioPicker';
 import { Results, type SessionResult } from '../../components/social-gyms/Results';
@@ -17,17 +20,17 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   topics,
   difficultyForMastery,
+  makeCustomTopic,
   type DifficultyLevel,
   type SpeechBrief,
   type TopicId,
 } from '../../lib/topics';
-import { DEFAULT_SPEECH_BRIEF, isSpeechBriefReady, makeSpeechTopic } from '../../lib/speech';
+import { DEFAULT_SPEECH_BRIEF, describeSpeechForGrader, isSpeechBriefReady, isSpeechTopic, makeSpeechTopic } from '../../lib/speech';
 import { DEFAULT_LESSON_LENGTH, type LessonLength } from '../../lib/phases';
 import { personaTheme } from '../../constants/themes';
-import { COLORS } from '../../constants/colors';
 import { TrinityCoachSession } from '../../components/social-gyms/TrinityCoachSession';
 
-type Stage = "setup" | "session" | "results";
+type Stage = "setup" | "ready" | "session" | "results";
 
 /** Gamification context for the session being played (which skill, at what difficulty). */
 interface GymContext {
@@ -37,25 +40,29 @@ interface GymContext {
   challenge: boolean;
 }
 
-const DIFFICULTY_WORD: Record<DifficultyLevel, string> = {
-  base: 'Training',
-  silver: 'Silver attempt',
-  gold: 'Gold attempt',
+const DIFFICULTY_NOTE: Record<DifficultyLevel, string | null> = {
+  base: null,
+  silver: 'Silver attempt: Alex gives you a little less to work with.',
+  gold: 'Gold attempt: Alex starts out cold. Win him over.',
 };
 
 export default function Index() {
   const [stage, setStage] = useState<Stage>("setup");
   const [topicId, setTopicId] = useState<TopicId | null>(null);
+  const [customText, setCustomText] = useState('');
+  const [wantCamera, setWantCamera] = useState(true);
+  const [cameraOn, setCameraOn] = useState(false);
+  // Bumped to fully remount the session for every run.
+  const [sessionKey, setSessionKey] = useState(0);
+  const [rescoring, setRescoring] = useState(false);
   // Speech Lab brief survives across sessions so the next section is one tap away.
   const [speechBrief, setSpeechBrief] = useState<SpeechBrief>(DEFAULT_SPEECH_BRIEF);
   const [lessonLength, setLessonLength] = useState<LessonLength>(DEFAULT_LESSON_LENGTH);
   const [result, setResult] = useState<SessionResult | null>(null);
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const { state, refresh } = useGamification();
   const navigation = useNavigation();
   const router = useRouter();
-  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
-  const cameraGranted = cameraPermission?.granted === true;
 
   // ── Gym launch (skill tree node → train with topic + difficulty preselected) ─
   const params = useLocalSearchParams<{
@@ -76,9 +83,12 @@ export default function Index() {
     return { skillId, topicId: topic, difficulty, levelAttempted, challenge: params.challenge === '1' };
   }, [params.skill, params.topic, params.difficulty, params.level, params.challenge]);
 
-  // Preselect the topic when arriving from the skill tree.
+  // Arriving from the dashboard or the skill tree: the choice is already made,
+  // so go straight to the pre-session screen.
   useEffect(() => {
-    if (gymLaunch) setTopicId(gymLaunch.topicId);
+    if (!gymLaunch) return;
+    setTopicId(gymLaunch.topicId);
+    setStage('ready');
   }, [gymLaunch]);
 
   const clearGymParamsRef = useRef<() => void>(() => {});
@@ -101,10 +111,9 @@ export default function Index() {
   const gymCtx = useMemo<GymContext | null>(() => {
     if (!topicId) return null;
     if (gymLaunch && gymLaunch.topicId === topicId) return gymLaunch;
-    if (!state) return null;
-    const skill = state.skills.find((s) => s.topic_id === topicId);
-    if (!skill) return null;
-    const mastery = progressMapOf(state)[skill.id]?.mastery ?? 0;
+    const mapped = skillForTopic(state, topicId);
+    if (!mapped) return null;
+    const { skill, mastery } = mapped;
     return {
       skillId: skill.id,
       difficulty: difficultyForMastery(mastery),
@@ -136,21 +145,32 @@ export default function Index() {
     };
   }, [stage, navigation, theme]);
 
-  // Resolve camera + mic permissions up front on the pre-session setup screen
-  // so TrinityCoachSession / EmotionPanel mount already granted.
-  useEffect(() => {
-    if (stage !== 'setup') return;
-    if (!cameraPermission) return; // still loading — resolves quickly
-    if (!cameraPermission.granted && cameraPermission.canAskAgain) {
-      void requestCameraPermission();
-    }
-    void requestRecordingPermissionsAsync();
-  }, [stage, cameraPermission, requestCameraPermission]);
-
   const handleContinue = () => {
     if (!topicId) return;
     if (topicId === 'speech' && !isSpeechBriefReady(speechBrief)) return;
-    setStage("session");
+    if (topicId === 'custom' && customText.trim().length < CUSTOM_SCENARIO_MIN_CHARS) return;
+    setStage('ready');
+  };
+
+  const pick = (id: TopicId) => {
+    setTopicId(id);
+    setStage('ready');
+  };
+
+  const startSession = ({ camera }: { camera: boolean }) => {
+    setCameraOn(camera);
+    setResult(null);
+    setSessionKey((k) => k + 1);
+    setStage('session');
+  };
+
+  // The child flow has no extra screen to read: permissions are asked for on
+  // "Start Game!", with the carer holding the phone.
+  const startChildSession = async () => {
+    const mic = await requestRecordingPermissionsAsync().catch(() => null);
+    if (!mic?.granted) { setStage('ready'); return; } // explains how to turn it on
+    const cam = await Camera.requestCameraPermissionsAsync().catch(() => null);
+    startSession({ camera: cam?.granted === true });
   };
 
   // Speech Lab topics are built from the picker brief; everything else is a
@@ -159,12 +179,33 @@ export default function Index() {
     () =>
       topicId === 'speech'
         ? makeSpeechTopic(speechBrief)
+        : topicId === 'custom'
+        ? makeCustomTopic(customText)
         : topics.find((t) => t.id === topicId) ?? null,
-    [topicId, speechBrief],
+    [topicId, speechBrief, customText],
   );
+
+  const retryScore = async () => {
+    if (!result) return;
+    setRescoring(true);
+    const scoring = await scoreConversation({
+      topicLabel: result.topic.label,
+      northStar: result.topic.northStar,
+      scenario: isSpeechTopic(result.topic)
+        ? describeSpeechForGrader(result.topic, result.speech?.take1 ?? null, result.speech?.take2 ?? null)
+        : result.scenario,
+      attempt1: result.attempt1,
+      attempt2: result.attempt2,
+      presence: result.presence,
+    });
+    if (scoring) setResult({ ...result, scoring });
+    setRescoring(false);
+  };
 
   const backToSetup = () => {
     setResult(null);
+    // A speech keeps its brief so the next section is one tap away.
+    if (topicId !== 'speech') { setTopicId(null); setCustomText(''); }
     clearGymParams();
     setStage('setup');
   };
@@ -189,12 +230,14 @@ export default function Index() {
   useEffect(() => {
     const backAction = () => {
       if (stage === 'setup') return false; // Let router handle going back to Home
-      setStage('setup');
+      if (stage === 'ready') backToSetup();
+      else { setResult(null); setStage('ready'); }
       return true;
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, [stage]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, topicId, gymLaunch]);
 
   const handleComplete = (r: SessionResult) => {
     setResult(r);
@@ -202,7 +245,7 @@ export default function Index() {
 
     // Autism persona: the reward machinery records silently for the carer
     // portal — the child only ever sees the star screen.
-    if (isChild && gymCtx) {
+    if (isChild && gymCtx && (hasUserSpeech(r.attempt1) || hasUserSpeech(r.attempt2))) {
       completeSession({
         skillId: gymCtx.skillId,
         levelAttempted: gymCtx.levelAttempted,
@@ -222,52 +265,32 @@ export default function Index() {
     <SafeAreaView className="flex-1 bg-background" edges={['top']}>
       {/* ── Setup: scrollable picker ──────────────────────────────────────── */}
       {stage === "setup" && (
-        <ScrollView className="flex-1">
-          <View className="flex-1 relative pt-4">
-            <TouchableOpacity
-              onPress={logout}
-              className="absolute top-2 right-6 z-10 px-4 py-2 bg-surface rounded-full border border-border"
-            >
-              <Text className="text-xs text-foreground font-medium">Switch Persona</Text>
-            </TouchableOpacity>
-
-            {gymLaunch && (
-              <View className="mx-6 mt-10 mb-2 flex-row items-center rounded-2xl border border-primary/40 bg-primary/10 px-4 py-3">
-                <Swords size={16} color={COLORS.primary} />
-                <Text className="ml-2 flex-1 text-sm text-foreground">
-                  {gymLaunch.challenge
-                    ? 'Challenge attempt — one shot today. Gold standard unlocks the skill.'
-                    : `${DIFFICULTY_WORD[gymLaunch.difficulty]} — topic preselected from your path.`}
-                </Text>
-              </View>
-            )}
-
+        <ScrollView className="flex-1" keyboardShouldPersistTaps="handled">
+          <View className="flex-1 pt-2">
             {user?.persona === 'b2c_user' && (
               <ScenarioPicker
                 selected={topicId}
                 onSelect={setTopicId}
+                customText={customText}
+                onCustomTextChange={setCustomText}
                 speechBrief={speechBrief}
                 onSpeechBriefChange={setSpeechBrief}
-                length={lessonLength}
-                onLengthChange={setLessonLength}
                 onContinue={handleContinue}
+                onPick={pick}
+                onOpenDating={() => router.push('/(tabs)/skills')}
               />
             )}
             {user?.persona === 'b2b_autism_user' && (
               <AutismScenarioPicker
                 selected={topicId}
                 onSelect={setTopicId}
-                length={lessonLength}
-                onLengthChange={setLessonLength}
-                onContinue={handleContinue}
+                onContinue={() => { void startChildSession(); }}
               />
             )}
             {user?.persona === 'b2b_educator' && (
               <EnterpriseScenarioPicker
                 selected={topicId}
                 onSelect={setTopicId}
-                length={lessonLength}
-                onLengthChange={setLessonLength}
                 onContinue={handleContinue}
               />
             )}
@@ -275,25 +298,51 @@ export default function Index() {
         </ScrollView>
       )}
 
+      {stage === 'ready' && sessionTopic && (
+        <Preflight
+          title={situationForTopic(sessionTopic.id)?.title ?? sessionTopic.label}
+          focus={topicId === 'custom' || isChild ? undefined : sessionTopic.subSkill}
+          note={
+            gymCtx?.challenge
+              ? 'Challenge: one shot today. Reach the Gold standard to unlock this skill.'
+              : gamified && gymCtx ? DIFFICULTY_NOTE[gymCtx.difficulty] : null
+          }
+          showLength={!isSpeechTopic(sessionTopic) && !isChild}
+          length={lessonLength}
+          onLengthChange={setLessonLength}
+          camera={wantCamera}
+          onCameraChange={setWantCamera}
+          onReady={startSession}
+          onBack={backToSetup}
+        />
+      )}
+
       {/* ── Session: fixed full-height, NOT inside a ScrollView so the progress
            bar + avatar header stay pinned and the transcript scrolls internally. */}
       {stage === "session" && sessionTopic && (
         <View className="flex-1">
           <TrinityCoachSession
+            key={sessionKey}
             topic={sessionTopic}
             lessonLength={lessonLength}
             active={stage === "session"}
-            cameraGranted={cameraGranted}
+            cameraGranted={cameraOn}
             difficulty={gamified ? gymCtx!.difficulty : 'base'}
             skipScoring={skipScoring}
             onComplete={handleComplete}
+            onRestart={() => setSessionKey((k) => k + 1)}
           />
         </View>
       )}
 
       {/* ── Results (persona-aware) ───────────────────────────────────────── */}
       {stage === "results" && result && isChild && (
-        <ChildCelebration onDone={backToSetup} />
+        <ChildCelebration
+          onDone={() => {
+            backToSetup();
+            router.push('/(tabs)/autism-home');
+          }}
+        />
       )}
 
       {stage === "results" && result && !isChild && gamified && (
@@ -303,17 +352,20 @@ export default function Index() {
           levelAttempted={gymCtx!.levelAttempted}
           onTrainAgain={() => {
             setResult(null);
-            setStage('setup');
+            setStage('ready');
           }}
-          onBackToGym={() => {
-            backToSetup();
-            router.push('/(tabs)/skills' as never);
-          }}
+          onTryAnother={backToSetup}
         />
       )}
 
       {stage === "results" && result && !isChild && !gamified && (
-        <Results result={result} onTryAnother={backToSetup} />
+        <Results
+          result={result}
+          onRepeat={() => { setResult(null); setStage('ready'); }}
+          onTryAnother={backToSetup}
+          onRetryScore={result.scoring ? undefined : () => { void retryScore(); }}
+          retrying={rescoring}
+        />
       )}
     </SafeAreaView>
   );

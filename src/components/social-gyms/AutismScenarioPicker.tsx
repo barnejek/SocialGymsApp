@@ -1,10 +1,8 @@
 import React from 'react';
-import { View, Text, Pressable, ScrollView } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
 import { Image } from 'expo-image';
-import { Button } from '../ui/Button';
 import { topics, type TopicId } from '../../lib/topics';
-import { LESSON_LENGTHS, type LessonLength } from '../../lib/phases';
-import { Coffee, Users, Flame, Megaphone, Check, Clock } from 'lucide-react-native';
+import { Coffee, Users, Flame, Megaphone, Check } from 'lucide-react-native';
 import { personaTheme } from '../../constants/themes';
 
 // This picker only ever renders for the autism persona — use its calm palette
@@ -21,12 +19,10 @@ const iconFor = (icon: string) => {
 interface Props {
   selected: TopicId | null;
   onSelect: (id: TopicId) => void;
-  length: LessonLength;
-  onLengthChange: (len: LessonLength) => void;
   onContinue: () => void;
 }
 
-export const AutismScenarioPicker = ({ selected, onSelect, length, onLengthChange, onContinue }: Props) => {
+export const AutismScenarioPicker = ({ selected, onSelect, onContinue }: Props) => {
   return (
     <View className="w-full bg-background py-8 px-6">
       <View className="items-center mb-8">

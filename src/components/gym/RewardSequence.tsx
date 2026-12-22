@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import { Check, Flame, Snowflake, Sunrise } from 'lucide-react-native';
 import { ProgressRing, RING_COLORS } from './ProgressRing';
 import type { AchievementDef, QuestDef, RewardPayload } from '../../lib/gamification';
+import { xpReasonLabel } from '../../lib/gamification';
 
 // ---------------------------------------------------------------------------
 // Staged end-of-session reward sequence — mirror of the web RewardSequence.
@@ -206,7 +207,7 @@ export const RewardSequence = ({
             <View className="mt-6 w-full gap-1.5">
               {rewards.xpBreakdown.map((b, i) => (
                 <View key={i} className="flex-row items-center justify-between gap-8">
-                  <Text className="text-sm text-muted-foreground">{b.reason}</Text>
+                  <Text className="text-sm text-muted-foreground">{xpReasonLabel(b.reason)}</Text>
                   <Text className="text-sm tabular-nums text-foreground">+{b.amount}</Text>
                 </View>
               ))}

@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Image } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useReducedMotion } from 'react-native-reanimated';
@@ -8,8 +8,10 @@ import { useAuth } from '../../components/AuthProvider';
 import { useGamification } from '../../components/GamificationProvider';
 import { ProgressRing, RING_COLORS } from '../../components/gym/ProgressRing';
 import { COLORS } from '../../constants/colors';
+import { difficultyForMastery } from '../../lib/topics';
 import {
   compositeOf,
+  nextSkill,
   presenceRating,
   xpToNextLevel,
   type AxisScores,
@@ -172,11 +174,10 @@ const PresencePanel = ({ state }: { state: GamificationState }) => {
 };
 
 export default function DashboardScreen() {
-  const { user, logout } = useAuth();
-  const { state, loading } = useGamification();
+  const { user } = useAuth();
+  const { state, loading, error, refresh } = useGamification();
   const router = useRouter();
   const reducedMotion = useReducedMotion();
-  const firstName = user?.name.split(' ')[0] ?? 'there';
 
   const stats = state?.stats ?? null;
   const totalSessions = useMemo(
@@ -184,39 +185,77 @@ export default function DashboardScreen() {
     [state?.skillProgress],
   );
 
+  const next = useMemo(() => nextSkill(state), [state]);
+  const startNext = () => {
+    if (!next?.skill.topic_id) {
+      router.push('/(tabs)/train');
+      return;
+    }
+    router.push({
+      pathname: '/(tabs)/train',
+      params: {
+        skill: next.skill.id,
+        topic: next.skill.topic_id,
+        difficulty: difficultyForMastery(next.mastery),
+        level: String(Math.min(3, next.mastery + 1)),
+      },
+    });
+  };
+
   return (
     <SafeAreaView className="flex-1 bg-background" edges={['top']}>
-      <ScrollView className="flex-1 px-6 pt-6">
-        {/* Profile Header */}
-        <View className="flex-row justify-between items-center mb-8">
-          <View className="flex-row items-center">
-            <View className="h-14 w-14 rounded-full bg-primary/20 items-center justify-center mr-4 overflow-hidden border-2 border-primary/50">
-              <Image
-                source={require('../../../assets/images/alex-avatar.jpg')}
-                className="h-full w-full"
-              />
-            </View>
-            <View>
-              <Text className="text-2xl font-bold text-foreground">Hi, {firstName}!</Text>
-              <Text className="text-muted-foreground mt-0.5">Ready to level up?</Text>
-            </View>
-          </View>
-          <View className="flex-row items-center gap-x-3">
-            <TouchableOpacity
-              onPress={() => router.push('/(tabs)/profile')}
-              accessibilityLabel="Profile settings"
-              className="h-10 w-10 bg-surface rounded-full border border-border items-center justify-center"
-            >
-              <Settings2 size={20} color={COLORS.mutedForeground} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={logout}
-              className="px-4 py-2 bg-surface rounded-full border border-border justify-center"
-            >
-              <Text className="text-xs text-foreground font-medium">Switch Persona</Text>
-            </TouchableOpacity>
-          </View>
+      <ScrollView className="flex-1 px-6 pt-6" contentContainerStyle={{ paddingBottom: 40 }}>
+        <View className="mb-6 flex-row items-center justify-between">
+          <Text className="text-3xl font-bold text-foreground">{user?.name ? `Hi, ${user.name}` : 'Today'}</Text>
+          <TouchableOpacity
+            onPress={() => router.push('/(tabs)/profile')}
+            accessibilityRole="button"
+            accessibilityLabel="Profile"
+            className="h-11 w-11 items-center justify-center rounded-full border border-border bg-surface"
+          >
+            <Settings2 size={20} color={COLORS.mutedForeground} />
+          </TouchableOpacity>
         </View>
+
+        {/* One obvious thing to do. Falls back to the picker while offline. */}
+        <View className="mb-3 rounded-3xl border border-primary/50 bg-surface p-6">
+          <Text className="text-sm font-medium text-primary">{totalSessions > 0 ? 'Next up' : 'Start here'}</Text>
+          <Text className="mt-1 text-2xl font-bold text-foreground">
+            {next ? next.skill.title : 'Rehearse a conversation'}
+          </Text>
+          <Text className="mt-1 text-sm leading-relaxed text-muted-foreground">
+            {next ? next.skill.payoff_line : 'Pick what is coming up and say it out loud.'}
+          </Text>
+          <TouchableOpacity
+            onPress={startNext}
+            accessibilityRole="button"
+            className="mt-5 h-12 flex-row items-center justify-center rounded-full bg-primary"
+          >
+            <Play color={COLORS.primaryForeground} size={16} fill={COLORS.primaryForeground} />
+            <Text className="ml-2 font-bold text-primary-foreground">Train now</Text>
+          </TouchableOpacity>
+        </View>
+        <TouchableOpacity
+          onPress={() => router.push('/(tabs)/train')}
+          accessibilityRole="button"
+          className="mb-8 h-12 items-center justify-center rounded-full border border-border"
+        >
+          <Text className="font-semibold text-foreground">Rehearse something else</Text>
+        </TouchableOpacity>
+
+        {error && !state && (
+          <View className="mb-6 rounded-2xl border border-border bg-surface p-5">
+            <Text className="font-semibold text-foreground">Couldn't load your progress</Text>
+            <Text className="mt-1 text-sm text-muted-foreground">It's safe. Check your connection and try again.</Text>
+            <TouchableOpacity
+              onPress={() => { void refresh(); }}
+              accessibilityRole="button"
+              className="mt-3 self-start rounded-full border border-border px-5 py-2.5"
+            >
+              <Text className="text-sm font-semibold text-foreground">Try again</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* HUD: streak · level ring · Reps */}
         {loading && !state ? (
@@ -272,49 +311,22 @@ export default function DashboardScreen() {
           </View>
         )}
 
-        <TouchableOpacity
-          onPress={() => router.push('/(tabs)/train')}
-          className="bg-primary rounded-3xl p-6 mb-6 flex-row items-center justify-between"
-        >
-          <View>
-            <Text className="text-primary-foreground font-bold text-2xl mb-1">
-              Start Today's Workout
-            </Text>
-            <Text className="text-primary-foreground/80">
-              One session keeps the flame alive
-            </Text>
-          </View>
-          <View className="bg-primary-foreground/20 h-12 w-12 rounded-full items-center justify-center">
-            <Play color={COLORS.primaryForeground} size={24} fill={COLORS.primaryForeground} />
-          </View>
-        </TouchableOpacity>
-
         {state && <DailyQuests state={state} />}
         {state && <PresencePanel state={state} />}
 
         <TouchableOpacity
           onPress={() => router.push('/(tabs)/history')}
           className="bg-surface border border-border rounded-2xl p-5 mb-6 flex-row items-center justify-between"
-          accessibilityLabel="Workout history"
+          accessibilityLabel="Your sessions"
         >
           <View className="flex-row items-center">
             <Clock size={20} color={COLORS.mutedForeground} />
-            <Text className="text-foreground font-semibold ml-3">Workout history</Text>
+            <Text className="text-foreground font-semibold ml-3">Your sessions</Text>
           </View>
           <Text className="text-muted-foreground text-sm tabular-nums">
             {totalSessions} session{totalSessions === 1 ? '' : 's'}
           </Text>
         </TouchableOpacity>
-
-        <View className="bg-primary/10 rounded-2xl p-6 mb-12">
-          <Text className="text-primary font-bold text-lg mb-2">Social Gyms Pro</Text>
-          <Text className="text-primary/80 mb-4">
-            You have 3 free sessions remaining. Upgrade to unlock unlimited scenarios.
-          </Text>
-          <TouchableOpacity className="bg-primary px-6 py-3 rounded-full items-center">
-            <Text className="text-primary-foreground font-bold">Upgrade Now</Text>
-          </TouchableOpacity>
-        </View>
       </ScrollView>
     </SafeAreaView>
   );

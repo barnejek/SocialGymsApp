@@ -1,8 +1,6 @@
 import React from 'react';
 import { View, Text, Pressable, ScrollView } from 'react-native';
-import { Button } from '../ui/Button';
 import { topics, type TopicId } from '../../lib/topics';
-import { LESSON_LENGTHS, type LessonLength } from '../../lib/phases';
 import { Coffee, Users, Flame, Megaphone, Check } from 'lucide-react-native';
 import { COLORS } from '../../constants/colors';
 
@@ -16,20 +14,18 @@ const iconFor = (icon: string) => {
 interface Props {
   selected: TopicId | null;
   onSelect: (id: TopicId) => void;
-  length: LessonLength;
-  onLengthChange: (len: LessonLength) => void;
   onContinue: () => void;
 }
 
-export const EnterpriseScenarioPicker = ({ selected, onSelect, length, onLengthChange, onContinue }: Props) => {
+export const EnterpriseScenarioPicker = ({ selected, onSelect, onContinue }: Props) => {
   return (
     <View className="w-full bg-background py-8">
       <View className="px-6 mb-8">
         <Text className="text-3xl font-bold tracking-tight text-foreground">
-          Corporate Training Modules
+          Training modules
         </Text>
         <Text className="mt-2 text-base text-muted-foreground">
-          Select a high-impact scenario to train your team. AI handles the simulation.
+          Pick a module to try it the way your team would.
         </Text>
       </View>
 
@@ -42,7 +38,7 @@ export const EnterpriseScenarioPicker = ({ selected, onSelect, length, onLengthC
             <Pressable
               key={s.id}
               onPress={() => onSelect(s.id)}
-              style={{ width: 280, height: 320 }}
+              style={{ width: 280, minHeight: 280 }}
               className={`rounded-2xl border-2 p-6 mr-4 justify-between ${
                 isSelected ? 'bg-surface-2 border-primary' : 'bg-surface border-border'
               }`}
@@ -76,7 +72,7 @@ export const EnterpriseScenarioPicker = ({ selected, onSelect, length, onLengthC
           onPress={onContinue}
           className={`w-full rounded-xl py-4 items-center justify-center bg-primary ${!selected ? 'opacity-40' : ''}`}
         >
-          <Text className="text-lg font-bold text-primary-foreground">Launch Module</Text>
+          <Text className="text-lg font-bold text-primary-foreground">Continue</Text>
         </Pressable>
       </View>
     </View>

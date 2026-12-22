@@ -1,79 +1,81 @@
 import React from 'react';
-import { View, Text, TouchableOpacity } from 'react-native';
-import { useAuth } from '../../components/AuthProvider';
-import { UserPersona, MOCK_USERS } from '../../lib/mockBackend';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { Image } from 'expo-image';
-import { User, Heart, GraduationCap } from 'lucide-react-native';
-import { LinearGradient } from 'expo-linear-gradient';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { GraduationCap, Heart, MessagesSquare, type LucideIcon } from 'lucide-react-native';
+import { useAuth } from '../../components/AuthProvider';
+import type { UserPersona } from '../../lib/mockBackend';
+import { COLORS } from '../../constants/colors';
+
+const OPTIONS: Array<{ persona: UserPersona; icon: LucideIcon; title: string; body: string; preview?: boolean }> = [
+  {
+    persona: 'b2c_user',
+    icon: MessagesSquare,
+    title: 'For me',
+    body: 'Rehearse a raise, a first meeting, a speech. Out loud, with a coach.',
+  },
+  {
+    persona: 'b2b_autism_user',
+    icon: Heart,
+    title: 'For a child, with a carer',
+    body: 'Calm, predictable practice for autistic children. No scores on screen.',
+    preview: true,
+  },
+  {
+    persona: 'b2b_educator',
+    icon: GraduationCap,
+    title: 'For a team or school',
+    body: 'Training modules and an example of the reporting view.',
+    preview: true,
+  },
+];
 
 export default function LoginScreen() {
   const { login } = useAuth();
 
-  const handleLogin = (persona: UserPersona) => {
-    login(persona);
-  };
-
-  const getIcon = (persona: UserPersona) => {
-    if (persona === 'b2c_user') return <User size={24} color="#f4f4f5" />;
-    if (persona === 'b2b_autism_user') return <Heart size={24} color="#f4f4f5" />;
-    return <GraduationCap size={24} color="#f4f4f5" />;
-  };
-
-  const getSubtitle = (persona: UserPersona) => {
-    if (persona === 'b2c_user') return "Standard Consumer Path & Gamification";
-    if (persona === 'b2b_autism_user') return "Neurodivergent Path & Guardrails";
-    return "Enterprise Educator Dashboard";
-  };
-
   return (
-    <SafeAreaView className="flex-1 bg-background justify-center px-6">
-      <View className="items-center mb-8 relative w-full px-2">
-        <View style={{ width: '100%', aspectRatio: 1709 / 902 }} className="relative mb-2">
-          <Image 
-            source={require('../../../assets/images/sg_app_big.png')} 
-            style={{ width: '100%', height: '100%' }}
-            contentFit="contain"
-          />
-          {/* Deep Vertical Vignette - Fading from App BG to Image BG */}
-          <LinearGradient 
-            colors={['#0e1424', 'rgba(21, 22, 40, 0)', 'rgba(21, 22, 40, 0)', '#0e1424']} 
-            locations={[0, 0.4, 0.6, 1]}
-            className="absolute inset-0 pointer-events-none" 
-          />
-          {/* Deep Horizontal Vignette */}
-          <LinearGradient 
-            colors={['#0e1424', 'rgba(21, 22, 40, 0)', 'rgba(21, 22, 40, 0)', '#0e1424']} 
-            locations={[0, 0.25, 0.75, 1]}
-            start={{x: 0, y: 0}} end={{x: 1, y: 0}}
-            className="absolute inset-0 pointer-events-none" 
-          />
-        </View>
-        <Text className="text-muted-foreground text-center px-4">
-          Select a persona to demo the corresponding path.
+    <SafeAreaView className="flex-1 bg-background">
+      <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 24 }}>
+        <Image
+          source={require('../../../assets/images/sg_app_small.png')}
+          style={{ width: 72, height: 65 }}
+          contentFit="contain"
+          accessibilityLabel="Social Gyms"
+        />
+        <Text className="mt-6 text-4xl font-bold leading-tight text-foreground">
+          Rehearse the conversation <Text className="text-primary">before it counts.</Text>
         </Text>
-      </View>
+        <Text className="mt-3 text-base leading-relaxed text-muted-foreground">
+          Who is it for? You can change this later in your profile.
+        </Text>
 
-      <View className="space-y-4">
-        {(Object.keys(MOCK_USERS) as UserPersona[]).map((persona) => {
-          const user = MOCK_USERS[persona];
-          return (
+        <View className="mt-8 gap-3">
+          {OPTIONS.map(({ persona, icon: Icon, title, body, preview }) => (
             <TouchableOpacity
               key={persona}
-              onPress={() => handleLogin(persona)}
-              className="flex-row items-center bg-surface p-4 rounded-2xl border border-border mb-4"
+              onPress={() => login(persona)}
+              accessibilityRole="button"
+              accessibilityLabel={`${title}. ${body}`}
+              className={`flex-row items-start rounded-2xl border bg-surface p-5 ${
+                preview ? 'border-border' : 'border-primary/60'
+              }`}
             >
-              <View className="h-12 w-12 bg-primary rounded-xl items-center justify-center mr-4">
-                {getIcon(persona)}
+              <View className={`mr-4 h-11 w-11 items-center justify-center rounded-xl ${preview ? 'bg-muted' : 'bg-primary'}`}>
+                <Icon size={22} color={preview ? COLORS.foreground : COLORS.primaryForeground} />
               </View>
               <View className="flex-1">
-                <Text className="text-lg font-semibold text-foreground">{user.name}</Text>
-                <Text className="text-sm text-muted-foreground">{getSubtitle(persona)}</Text>
+                <View className="flex-row flex-wrap items-center gap-2">
+                  <Text className="text-lg font-semibold text-foreground">{title}</Text>
+                  {preview && (
+                    <Text className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">Preview</Text>
+                  )}
+                </View>
+                <Text className="mt-1 text-sm leading-relaxed text-muted-foreground">{body}</Text>
               </View>
             </TouchableOpacity>
-          );
-        })}
-      </View>
+          ))}
+        </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }

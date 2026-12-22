@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Animated } from 'react-native';
-import { TrendingUp, TrendingDown, Minus, RefreshCw, Quote } from 'lucide-react-native';
+import { View, Text, ScrollView, Share, TouchableOpacity, Animated } from 'react-native';
+import { TrendingUp, TrendingDown, Minus, Share2 } from 'lucide-react-native';
 import type { ChatMessage, ScoreResult } from '../../lib/chat';
 import type { PresenceRead } from '../../lib/emotion';
 import type { Topic } from '../../lib/topics';
 import { SPEECH_DIMENSION_LABELS, formatClock, paceVerdict, type SpeechTakeStats } from '../../lib/speech';
+import { hasUserSpeech } from '../../lib/phaseMachine';
+import { buildShare } from '../../lib/share';
+import { WEB_URL } from '../../lib/webUrl';
 import { COLORS } from '../../constants/colors';
 
 export interface SessionResult {
@@ -14,19 +17,25 @@ export interface SessionResult {
   scenario: string;
   attempt1: ChatMessage[];
   attempt2: ChatMessage[];
-  scoring: ScoreResult;
-  /** Live multimodal read (0-100) captured during the session. */
-  presence: { engagement: number; comfort: number; openness: number };
+  /** Null when grading failed or was skipped — never a stand-in score. */
+  scoring: ScoreResult | null;
+  /** Both attempts averaged. Undefined without a camera. */
+  presence?: PresenceRead;
   /** Camera presence averaged per attempt — null when the camera was off. */
   presenceByAttempt?: { attempt1: PresenceRead | null; attempt2: PresenceRead | null };
-  goldenRule: string;
+  /** The coach's take-home line. Null when the debrief never got there. */
+  goldenRule: string | null;
   /** Speech Lab only: measured delivery stats per take (pace, fillers, time). */
   speech?: { take1: SpeechTakeStats | null; take2: SpeechTakeStats | null } | null;
 }
 
 interface Props {
   result: SessionResult;
+  /** Same situation again. */
+  onRepeat: () => void;
   onTryAnother: () => void;
+  onRetryScore?: () => void;
+  retrying?: boolean;
 }
 
 const DIM_COLORS = {
@@ -36,10 +45,10 @@ const DIM_COLORS = {
 } as const;
 
 const band = (score: number) => {
-  if (score <= 35) return "You're warming up. The real reps start now.";
-  if (score <= 60) return "You showed up — that's the hardest part. Now we sharpen it.";
-  if (score <= 80) return "Solid session. You're building real social fitness.";
-  return 'Strong presence. You closed with real confidence.';
+  if (score <= 35) return "A first rep. Go again with the one change below.";
+  if (score <= 60) return "You got through it. The one change below is what moves this next.";
+  if (score <= 80) return "Solid session.";
+  return 'Strong session. Try a harder situation next.';
 };
 
 /** Count a number up from ~20% to its final value over `duration` ms. */
@@ -87,36 +96,49 @@ const GrowBar = ({ value, color, faded = false }: { value: number; color: string
 const DimensionCompare = ({
   label, color, before, after, attemptWord = 'Attempt',
 }: {
-  label: string; color: string; before: number; after: number; attemptWord?: string;
+  label: string; color: string; before: number | null; after: number | null; attemptWord?: string;
 }) => {
-  const a1 = useCountUp(before);
-  const a2 = useCountUp(after);
+  const rows = [
+    { n: 1, value: before, faded: after != null },
+    { n: 2, value: after, faded: false },
+  ].filter((r): r is { n: number; value: number; faded: boolean } => r.value != null);
   return (
     <View className="mb-5">
-      <View className="flex-row items-center justify-between mb-2">
+      <View className="mb-2 flex-row items-center justify-between">
         <Text className="text-sm font-semibold text-foreground">{label}</Text>
-        <Delta from={before} to={after} />
+        {before != null && after != null && <Delta from={before} to={after} />}
       </View>
-
-      <View className="flex-row items-center mb-1.5">
-        <Text className="text-[10px] uppercase text-muted-foreground w-16">{attemptWord} 1</Text>
-        <View className="flex-1 mx-2"><GrowBar value={before} color={color} faded /></View>
-        <Text className="text-xs tabular-nums text-muted-foreground w-8 text-right">{a1}</Text>
-      </View>
-      <View className="flex-row items-center">
-        <Text className="text-[10px] uppercase text-muted-foreground w-16">{attemptWord} 2</Text>
-        <View className="flex-1 mx-2"><GrowBar value={after} color={color} /></View>
-        <Text className="text-xs font-semibold tabular-nums w-8 text-right" style={{ color }}>{a2}</Text>
-      </View>
+      {rows.map((r) => (
+        <View key={r.n} className="mb-1.5 flex-row items-center">
+          <Text className="w-16 text-xs text-muted-foreground">{attemptWord} {r.n}</Text>
+          <View className="mx-2 flex-1"><GrowBar value={r.value} color={color} faded={r.faded} /></View>
+          <Text className="w-8 text-right text-xs font-semibold tabular-nums text-foreground">{r.value}</Text>
+        </View>
+      ))}
     </View>
   );
 };
 
-const InsightCard = ({ label, body, accent }: { label: string; body: string; accent: string }) => (
-  <View className="rounded-2xl border bg-surface-2 p-4 mb-3" style={{ borderColor: accent + '55' }}>
-    <Text className="text-[10px] uppercase tracking-wider mb-2" style={{ color: accent }}>{label}</Text>
-    <Text className="text-sm leading-relaxed text-foreground/95">{body}</Text>
+const Insight = ({ title, body }: { title: string; body: string }) => (
+  <View className="mb-5">
+    <Text className="font-semibold text-foreground">{title}</Text>
+    <Text className="mt-1.5 text-base leading-relaxed text-foreground/90">{body}</Text>
   </View>
+);
+
+const Cta = ({
+  label, onPress, primary = false, disabled = false,
+}: {
+  label: string; onPress: () => void; primary?: boolean; disabled?: boolean;
+}) => (
+  <TouchableOpacity
+    onPress={onPress}
+    disabled={disabled}
+    accessibilityRole="button"
+    className={`mb-2.5 h-12 items-center justify-center rounded-full ${primary ? 'bg-primary' : 'border border-border'} ${disabled ? 'opacity-50' : ''}`}
+  >
+    <Text className={`font-bold ${primary ? 'text-primary-foreground' : 'text-foreground'}`}>{label}</Text>
+  </TouchableOpacity>
 );
 
 const CameraRow = ({
@@ -129,9 +151,9 @@ const CameraRow = ({
       <Text className="text-sm font-semibold text-foreground">{label}</Text>
       {a1 != null && a2 != null && <Delta from={a1} to={a2} />}
     </View>
-    {([['Attempt 1', a1, true], ['Attempt 2', a2, false]] as const).map(([t, v, faded]) => (
+    {([['First', a1, true], ['Second', a2, false]] as const).map(([t, v, faded]) => (
       <View key={t} className="flex-row items-center mb-1">
-        <Text className="text-[10px] uppercase text-muted-foreground w-16">{t}</Text>
+        <Text className="w-16 text-xs text-muted-foreground">{t}</Text>
         <View className="flex-1 mx-2">
           <GrowBar value={v ?? 0} color={color} faded={faded} />
         </View>
@@ -144,7 +166,7 @@ const CameraRow = ({
 /** Speech Lab: one measured delivery stat, take 1 vs take 2. */
 const SpeechStat = ({ label, t1, t2, note }: { label: string; t1: string; t2: string; note?: string }) => (
   <View className="rounded-2xl border border-border bg-surface-2 p-4 mb-3">
-    <Text className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</Text>
+    <Text className="text-sm font-medium text-muted-foreground">{label}</Text>
     <View className="flex-row items-baseline mt-2">
       <Text className="text-base tabular-nums text-muted-foreground">{t1}</Text>
       <Text className="text-muted-foreground mx-2">→</Text>
@@ -159,44 +181,124 @@ const fillerNote = (st: SpeechTakeStats | null) =>
     ? 'No filler words caught in take 2.'
     : `Take 2: ${st.topFillers.map((f) => `“${f.word}” ×${f.count}`).join(', ')}`;
 
-export const Results = ({ result, onTryAnother }: Props) => {
+export const Results = ({ result, onRepeat, onTryAnother, onRetryScore, retrying = false }: Props) => {
   const s = result.scoring;
   const speech = result.speech ?? null;
   const isSpeech = result.topic.mode === 'speech';
-  const attemptWord = isSpeech ? 'Take' : 'Attempt';
-  const overall1 = Math.round((s.attempt1.engagement + s.attempt1.comfort + s.attempt1.openness) / 3);
-  const overall2 = Math.round((s.attempt2.engagement + s.attempt2.comfort + s.attempt2.openness) / 3);
-  const finalScore = useCountUp(overall2, 1100);
-  const cam1 = result.presenceByAttempt?.attempt1 ?? null;
-  const cam2 = result.presenceByAttempt?.attempt2 ?? null;
-  const hasCamera = cam1 != null || cam2 != null;
+  const attemptWord = isSpeech ? 'Take' : 'Try';
+  const heard1 = hasUserSpeech(result.attempt1);
+  const heard2 = hasUserSpeech(result.attempt2);
+  // A comparison needs two real attempts; otherwise only the one that happened is shown.
+  const both = heard1 && heard2;
+  const mean = (a: PresenceRead) => Math.round((a.engagement + a.comfort + a.openness) / 3);
+  const overall1 = s ? mean(s.attempt1) : 0;
+  const overall2 = s ? mean(s.attempt2) : 0;
+  const overall = heard2 ? overall2 : overall1;
+  const finalScore = useCountUp(overall, 1100);
+  const cam1 = heard1 ? result.presenceByAttempt?.attempt1 ?? null : null;
+  const cam2 = heard2 ? result.presenceByAttempt?.attempt2 ?? null : null;
+
+  // Nothing was heard: say so, never grade silence.
+  if (!heard1 && !heard2) {
+    return (
+      <ScrollView className="flex-1 bg-background" contentContainerStyle={{ padding: 24, paddingTop: 48 }}>
+        <Text className="text-3xl font-bold text-foreground">We didn't hear you this time</Text>
+        <Text className="mb-8 mt-3 text-base leading-relaxed text-muted-foreground">
+          There's nothing to score, so this one doesn't count. If you did talk, check that you weren't muted, that no
+          other app was using the microphone, and that you waited for Alex to finish the setup.
+        </Text>
+        <Cta label="Try again" onPress={onRepeat} primary />
+        <Cta label="Choose something else" onPress={onTryAnother} />
+      </ScrollView>
+    );
+  }
+
+  const share = () => {
+    const p = buildShare({
+      topic: result.topic,
+      goldenRule: result.goldenRule,
+      gain: both && s ? overall2 - overall1 : null,
+      siteUrl: WEB_URL,
+    });
+    // Android ignores `url`, so the link rides in the message on both platforms.
+    Share.share({ message: p.url ? `${p.text}\n${p.url}` : p.text }).catch(() => {});
+  };
+
+  const dims = [
+    ['engagement', 'Engagement'],
+    ['comfort', 'Comfort'],
+    ['openness', 'Openness'],
+  ] as const;
 
   return (
     <ScrollView className="flex-1 bg-background" contentContainerStyle={{ padding: 20, paddingBottom: 48 }}>
-      <View className="items-center mb-6">
-        <Text className="text-[11px] uppercase tracking-[3px] text-primary">Debrief</Text>
-        <Text className="text-3xl font-bold text-foreground mt-2">Session complete</Text>
-        <Text className="text-muted-foreground mt-1">{result.topicLabel}</Text>
-      </View>
+      <Text className="text-3xl font-bold text-foreground">Session complete</Text>
+      <Text className="mb-5 mt-1 text-muted-foreground">{result.topicLabel}</Text>
 
-      {/* Final score */}
-      <View className="rounded-3xl border border-border bg-surface p-7 items-center mb-5">
-        <Text className="text-[10px] uppercase tracking-wider text-muted-foreground mb-2">{isSpeech ? 'Speech score' : 'Social fitness score'}</Text>
-        <Text className="text-6xl font-bold text-primary tabular-nums">{finalScore}</Text>
-        <Text className="text-xs text-muted-foreground">out of 100</Text>
-        <View className="flex-row items-center gap-2 mt-3">
-          <Text className="text-xs text-muted-foreground">{attemptWord} 1 → 2</Text>
-          <Delta from={overall1} to={overall2} />
+      {/* The take-home line comes first: it's what people keep and pass on. */}
+      {result.goldenRule ? (
+        <View className="mb-5 rounded-3xl border border-primary/50 bg-surface p-6">
+          <Text className="text-sm font-medium text-primary">Your Golden Rule</Text>
+          <Text className="mt-2 text-2xl font-bold leading-snug text-foreground">{result.goldenRule}</Text>
+          <TouchableOpacity
+            onPress={share}
+            accessibilityRole="button"
+            accessibilityHint="Shares this line, never your scores or transcript"
+            className="mt-5 h-11 flex-row items-center self-start rounded-full bg-primary px-6"
+          >
+            <Share2 size={16} color={COLORS.primaryForeground} />
+            <Text className="ml-2 font-bold text-primary-foreground">Share</Text>
+          </TouchableOpacity>
         </View>
-        <Text className="text-sm text-foreground/90 text-center mt-3 max-w-[18rem]">{band(overall2)}</Text>
-      </View>
+      ) : null}
+
+      {s ? (
+        <View className="mb-5 rounded-3xl border border-border bg-surface p-6">
+          <Text className="text-sm font-medium text-muted-foreground">{isSpeech ? 'Speech score' : 'Session score'}</Text>
+          <View className="mt-1 flex-row items-baseline">
+            <Text className="text-6xl font-bold tabular-nums text-primary">{finalScore}</Text>
+            <Text className="ml-1.5 text-sm text-muted-foreground">/ 100</Text>
+            {both && <View className="ml-4"><Delta from={overall1} to={overall2} /></View>}
+          </View>
+          <Text className="mb-6 mt-2 text-base text-foreground">{band(overall)}</Text>
+          {dims.map(([key, name]) => (
+            <DimensionCompare
+              key={key}
+              label={isSpeech ? SPEECH_DIMENSION_LABELS[key] : name}
+              attemptWord={attemptWord}
+              color={DIM_COLORS[key]}
+              before={heard1 ? s.attempt1[key] : null}
+              after={heard2 ? s.attempt2[key] : null}
+            />
+          ))}
+        </View>
+      ) : (
+        <View className="mb-5 rounded-3xl border border-border bg-surface p-6">
+          <Text className="font-semibold text-foreground">Your score didn't come through</Text>
+          <Text className="mb-4 mt-2 text-sm leading-relaxed text-muted-foreground">
+            The practice still happened. This is usually a brief connection problem.
+          </Text>
+          {onRetryScore && (
+            <Cta label={retrying ? 'Scoring…' : 'Score it again'} onPress={onRetryScore} disabled={retrying} primary />
+          )}
+        </View>
+      )}
+
+      {s && (
+        <View className="mb-5 rounded-3xl border border-border bg-surface px-6 pb-1 pt-6">
+          <Insight title="What you did well" body={s.didWell} />
+          <Insight title="Try this next time" body={s.tryNext} />
+          <Insight title="Coach's read" body={s.coachRead} />
+          {both && <Insight title="What changed" body={s.improvement} />}
+        </View>
+      )}
 
       {/* Speech Lab — measured delivery, take 1 vs take 2 */}
       {isSpeech && speech && (speech.take1 || speech.take2) && (
-        <View className="rounded-3xl border border-border bg-surface p-5 mb-5">
-          <Text className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1.5">Your delivery, measured</Text>
-          <Text className="text-xs text-muted-foreground leading-relaxed mb-4">
-            Counted from the live transcript and the clock — take 1 → take 2. Filler counts are approximate.
+        <View className="mb-5 rounded-3xl border border-border bg-surface p-5">
+          <Text className="font-semibold text-foreground">Your delivery, measured</Text>
+          <Text className="mb-4 mt-1 text-sm leading-relaxed text-muted-foreground">
+            Counted from the live transcript and the clock, take 1 to take 2. Filler counts are approximate.
           </Text>
           <SpeechStat
             label="Pace (words / min)"
@@ -212,7 +314,7 @@ export const Results = ({ result, onTryAnother }: Props) => {
             label="Filler words"
             t1={speech.take1 ? String(speech.take1.fillers) : '—'}
             t2={speech.take2 ? String(speech.take2.fillers) : '—'}
-            note={fillerNote(speech.take2)}
+            note={speech.take2 ? fillerNote(speech.take2) : undefined}
           />
           <SpeechStat
             label="Time on your feet"
@@ -227,52 +329,22 @@ export const Results = ({ result, onTryAnother }: Props) => {
         </View>
       )}
 
-      {/* Per-dimension before/after */}
-      <View className="rounded-3xl border border-border bg-surface p-5 mb-5">
-        <Text className="text-[10px] uppercase tracking-wider text-muted-foreground mb-4">Where you grew</Text>
-        <DimensionCompare label={isSpeech ? SPEECH_DIMENSION_LABELS.engagement : 'Engagement'} attemptWord={attemptWord} color={DIM_COLORS.engagement} before={s.attempt1.engagement} after={s.attempt2.engagement} />
-        <DimensionCompare label={isSpeech ? SPEECH_DIMENSION_LABELS.comfort : 'Comfort'} attemptWord={attemptWord} color={DIM_COLORS.comfort} before={s.attempt1.comfort} after={s.attempt2.comfort} />
-        <DimensionCompare label={isSpeech ? SPEECH_DIMENSION_LABELS.openness : 'Openness'} attemptWord={attemptWord} color={DIM_COLORS.openness} before={s.attempt1.openness} after={s.attempt2.openness} />
-      </View>
-
-      {/* What the camera saw — live face analysis, averaged per attempt */}
-      {hasCamera && (
-        <View className="rounded-3xl border border-border bg-surface p-5 mb-5">
-          <Text className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1.5">What the camera saw</Text>
-          <Text className="text-xs text-muted-foreground leading-relaxed mb-4">
-            {isSpeech
-              ? 'Averaged live from your face during each take. Your coach used this read in the feedback, and it fed into your score.'
-              : 'Averaged live from your face during each attempt. Your coach used this read to adjust the scene in real time, and it fed into your score.'}
+      {(cam1 != null || cam2 != null) && (
+        <View className="mb-5 rounded-3xl border border-border bg-surface p-5">
+          <Text className="font-semibold text-foreground">What the camera saw</Text>
+          <Text className="mb-4 mt-1 text-sm leading-relaxed text-muted-foreground">
+            An estimate from your facial expressions, averaged per {attemptWord.toLowerCase()}. It counts for little in
+            your score.
           </Text>
           <CameraRow label="Engagement" color={DIM_COLORS.engagement} a1={cam1?.engagement ?? null} a2={cam2?.engagement ?? null} />
           <CameraRow label="Comfort" color={DIM_COLORS.comfort} a1={cam1?.comfort ?? null} a2={cam2?.comfort ?? null} />
-          <CameraRow label="Openness" color={DIM_COLORS.openness} a1={cam1?.openness ?? null} a2={cam2?.openness ?? null} />
+          <CameraRow label="Smiling" color={DIM_COLORS.openness} a1={cam1?.openness ?? null} a2={cam2?.openness ?? null} />
         </View>
       )}
 
-      {/* Golden Rule */}
-      <View className="rounded-3xl border border-primary/40 bg-primary/10 p-5 mb-5">
-        <View className="flex-row items-center mb-2">
-          <Quote size={14} color={COLORS.primary} />
-          <Text className="text-[10px] uppercase tracking-wider text-primary ml-1.5">Your golden rule</Text>
-        </View>
-        <Text className="text-base leading-relaxed text-foreground font-medium">{result.goldenRule}</Text>
-      </View>
-
-      {/* Coach insights */}
-      <InsightCard label="Coach's read" body={s.coachRead} accent={COLORS.mutedForeground} />
-      <InsightCard label="What changed" body={s.improvement} accent={COLORS.openness} />
-      <InsightCard label="What you did well" body={s.didWell} accent={COLORS.engagement} />
-      <InsightCard label="Try this next time" body={s.tryNext} accent={COLORS.primary} />
-
-      <TouchableOpacity
-        onPress={onTryAnother}
-        className="flex-row items-center justify-center bg-primary rounded-full px-6 py-3.5 mt-3"
-        accessibilityLabel="Try another topic"
-      >
-        <RefreshCw size={16} color={COLORS.primaryForeground} />
-        <Text className="text-primary-foreground font-bold ml-2">{isSpeech ? 'Rehearse another section' : 'Try another scenario'}</Text>
-      </TouchableOpacity>
+      <Cta label={isSpeech ? 'Rehearse another section' : 'Pick the next situation'} onPress={onTryAnother} primary />
+      <Cta label="Do this one again" onPress={onRepeat} />
+      {!result.goldenRule && <Cta label="Share" onPress={share} />}
     </ScrollView>
   );
 };

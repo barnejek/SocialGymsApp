@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, Animated } from 'react-native';
 import { Image } from 'expo-image';
-import { Mic, MicOff, PhoneOff, ArrowRight, Check, CheckCircle2 } from 'lucide-react-native';
+import { Mic, MicOff, PhoneOff, Check } from 'lucide-react-native';
 import type { CameraView } from 'expo-camera';
 import { EmotionPanel } from './EmotionPanel';
 import type { SessionResult } from './Results';
@@ -29,6 +29,7 @@ import {
   KICKOFF_WRAP_EARLY,
   detectGoldenRule,
   extractGoldenRule,
+  hasUserSpeech,
 } from '../../lib/phaseMachine';
 import {
   PHASE_ORDER,
@@ -62,21 +63,14 @@ import { COLORS } from '../../constants/colors';
 // dead WebSocket.
 const GEMINI_API_KEY = process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '';
 
-const FALLBACK_SCORE: ScoreResult = {
-  attempt1: { engagement: 0, comfort: 0, openness: 0 },
-  attempt2: { engagement: 0, comfort: 0, openness: 0 },
-  coachRead: "We couldn't score this session automatically. Your practice still counts — try again when you're back online.",
-  didWell: 'You showed up and ran the full circuit.',
-  tryNext: 'Run another session when scoring is available so you can see the before/after lift.',
-  improvement: 'Scoring was unavailable for this session.',
-};
-
 interface Props {
   topic: Topic;
   lessonLength: LessonLength;
   active: boolean;
   cameraGranted: boolean;
   onComplete: (r: SessionResult) => void;
+  /** Start over after the connection died for good. */
+  onRestart: () => void;
   /** Gamification persona-hardening: appended to every phase system prompt. */
   difficulty?: DifficultyLevel;
   /**
@@ -100,6 +94,7 @@ export const TrinityCoachSession = ({
   active,
   cameraGranted,
   onComplete,
+  onRestart,
   difficulty = 'base',
   skipScoring = false,
 }: Props) => {
@@ -112,8 +107,6 @@ export const TrinityCoachSession = ({
 
   const [faceMetrics, setFaceMetrics] = useState<EmotionMetrics | null>(null);
   const fused = faceMetrics ?? NEUTRAL_METRICS;
-  const fusedRef = useRef(fused);
-  useEffect(() => { fusedRef.current = fused; }, [fused]);
 
   // Every face frame is banked under the phase it was captured in, so the
   // coach's feedback, the grader, and the results screen work from what
@@ -121,8 +114,6 @@ export const TrinityCoachSession = ({
   const samplesByPhaseRef = useRef<Partial<Record<TrinityPhase, EmotionMetrics[]>>>({});
 
   const [cameraReady, setCameraReady] = useState(false);
-  const [sessionComplete, setSessionComplete] = useState(false);
-  const [pendingResult, setPendingResult] = useState<SessionResult | null>(null);
   // Engine misconfiguration / connection failure — surfaced in the UI instead
   // of dying silently in the console (the web app uses a toast for this).
   const [engineError, setEngineError] = useState<string | null>(null);
@@ -175,27 +166,30 @@ export const TrinityCoachSession = ({
     [attemptSamples],
   );
   /** Whole-session presence for the grader: both attempts averaged. */
-  const sessionPresence = useCallback((): PresenceRead => {
+  const sessionPresence = useCallback((): PresenceRead | undefined => {
     const all = [
       ...attemptSamples('phase-2-convo-1'),
       ...attemptSamples('phase-5-convo-2'),
     ];
-    return metricsToPresence(averageMetrics(all) ?? fusedRef.current);
+    const avg = averageMetrics(all);
+    return avg ? metricsToPresence(avg) : undefined;
   }, [attemptSamples]);
 
   const buildCtx = useCallback((): PhaseContext => {
-    const f = fusedRef.current;
+    // No frame yet (camera off, denied, or no face found) → no readout at all,
+    // so the coach can't comment on a face it never saw.
+    const f = faceMetricsRef.current;
     return {
       topic: topicRef.current,
       scenarioFromCoach: scenarioRef.current,
-      emotion: {
+      emotion: f ? {
         confidence: f.confidence,
         anxiety: f.anxiety,
         engagement: f.engagement,
         smiling: f.smiling,
-        faceTop: faceMetricsRef.current?.primaryEmotion,
+        faceTop: f.primaryEmotion,
         voiceTop: undefined,
-      },
+      } : undefined,
       retrieved: retrievedRef.current,
     };
   }, []);
@@ -479,7 +473,7 @@ export const TrinityCoachSession = ({
         setTimeout(() => geminiRef.current.sendText('Begin the setup now.'), 400);
       } catch (e) {
         console.error('Gemini Live connect failed', e);
-        setEngineError('Couldn’t connect to your coach — check your network and API key, then try again.');
+        setEngineError('Couldn’t connect to Alex. Check your internet, then start again.');
       }
     })();
 
@@ -489,6 +483,8 @@ export const TrinityCoachSession = ({
   }, [active]);
 
   const finalizeRanRef = useRef(false);
+  const onCompleteRef = useRef(onComplete);
+  useEffect(() => { onCompleteRef.current = onComplete; }, [onComplete]);
 
   // Surface connection loss mid-session. openWs "succeeds" on an 800 ms
   // fallback even when the server later rejects the setup (bad key/model close
@@ -501,15 +497,14 @@ export const TrinityCoachSession = ({
     } else if (
       s === 'disconnected' &&
       startedRef.current &&
-      !sessionComplete &&
       !finalizeRanRef.current &&
       phaseRef.current !== 'scoring'
     ) {
       setEngineError(
-        'Lost the connection to your coach — check your network and API key. The session clock keeps running, but voice is down.',
+        'The connection dropped and didn’t come back. Check your internet, then start this session again.',
       );
     }
-  }, [gemini.status, sessionComplete]);
+  }, [gemini.status]);
   const goldenRuleRef = useRef<string | null>(null);
   const earlyScoreRef = useRef<ScoreResult | null>(null);
   const earlyScoreStartedRef = useRef(false);
@@ -518,6 +513,7 @@ export const TrinityCoachSession = ({
     if (phase !== 'phase-6-final') return;
     if (skipScoring) return; // the parent grades via complete-session instead
     if (earlyScoreStartedRef.current) return;
+    if (!hasUserSpeech(attempt1Ref.current) && !hasUserSpeech(attempt2Ref.current)) return;
     earlyScoreStartedRef.current = true;
 
     void scoreConversation({
@@ -539,9 +535,10 @@ export const TrinityCoachSession = ({
     setPhase('scoring');
 
     // Use cached result if scoring already finished, otherwise await it now.
-    // Gym sessions (skipScoring) leave scoring at the fallback; complete-session grades.
+    // Gym sessions (skipScoring) leave scoring null; complete-session grades.
     let scoring: ScoreResult | null = earlyScoreRef.current;
-    if (!scoring && !skipScoring) {
+    const spoke = hasUserSpeech(attempt1Ref.current) || hasUserSpeech(attempt2Ref.current);
+    if (!scoring && !skipScoring && spoke) {
       try {
         scoring = await scoreConversation({
           topicLabel: topicRef.current.label,
@@ -567,18 +564,15 @@ export const TrinityCoachSession = ({
       speech: isSpeechTopic(topicRef.current) ? { ...takeStatsRef.current } : null,
       attempt1: attempt1Ref.current,
       attempt2: attempt2Ref.current,
-      scoring: scoring ?? FALLBACK_SCORE,
+      scoring,
       presence: sessionPresence(),
       presenceByAttempt: {
         attempt1: presenceFor('phase-2-convo-1'),
         attempt2: presenceFor('phase-5-convo-2'),
       },
-      goldenRule:
-        goldenRuleRef.current ??
-        'Practice one deliberate social rep this week — same scene, one clearer move.',
+      goldenRule: goldenRuleRef.current,
     };
-    setPendingResult(result);
-    setSessionComplete(true);
+    onCompleteRef.current(result);
   }, [skipScoring, sessionPresence, presenceFor, closeRound, graderScenario]);
 
   const lastSeenRef = useRef(0);
@@ -682,8 +676,8 @@ export const TrinityCoachSession = ({
               }`} />
               <Text
                 numberOfLines={1}
-                className={`text-[9px] font-medium text-center ${
-                  isActive ? 'text-primary' : isPast ? 'text-muted-foreground' : 'text-muted-foreground/30'
+                className={`text-[10px] font-medium text-center ${
+                  isActive ? 'text-primary' : isPast ? 'text-muted-foreground' : 'text-muted-foreground/60'
                 }`}
               >
                 {copy.short[p]}
@@ -705,8 +699,8 @@ export const TrinityCoachSession = ({
             </SpeakingRing>
           </View>
           <View className="flex-1">
-            <Text className="text-sm font-semibold text-foreground">Trinity Coach</Text>
-            <Text className="text-[11px] text-muted-foreground" numberOfLines={1}>{copy.label[phase]}</Text>
+            <Text className="text-sm font-semibold text-foreground">Alex</Text>
+            <Text className="text-xs text-muted-foreground" numberOfLines={1}>{copy.label[phase]}</Text>
           </View>
         </View>
         <View className="flex-row items-center gap-2">
@@ -715,7 +709,7 @@ export const TrinityCoachSession = ({
               <Text className="text-sm font-semibold text-foreground">{timer.formatted}</Text>
             </View>
           )}
-          {inTake && !sessionComplete && (
+          {inTake && (
             <TouchableOpacity
               accessibilityLabel="Finish this take"
               onPress={endTake}
@@ -746,31 +740,19 @@ export const TrinityCoachSession = ({
         </View>
       </View>
 
-      {sessionComplete && pendingResult ? (
-        <View className="flex-1 items-center justify-center px-6 pb-6">
-          <View className="h-20 w-20 rounded-full items-center justify-center bg-engagement/15 mb-6">
-            <CheckCircle2 size={44} color={COLORS.engagement} />
-          </View>
-          <Text className="text-2xl font-bold text-foreground text-center">Session complete</Text>
-          <Text className="text-sm text-muted-foreground text-center mt-2 mb-8 max-w-[300px] leading-relaxed">
-            Nice work — you ran the full six-phase circuit. Here's how you did.
-          </Text>
-          <TouchableOpacity
-            accessibilityLabel="See results"
-            onPress={() => onComplete(pendingResult)}
-            className="flex-row items-center justify-center bg-primary rounded-full py-4 w-full"
-          >
-            <Text className="text-primary-foreground font-bold text-base mr-2">See your results</Text>
-            <ArrowRight size={18} color={COLORS.primaryForeground} />
-          </TouchableOpacity>
-        </View>
-      ) : (
         <>
           {engineError && (
             <View className="rounded-2xl border border-destructive/40 bg-destructive/10 px-4 py-3 mb-3">
               <Text className="text-sm leading-relaxed" style={{ color: COLORS.destructive }}>
                 {engineError}
               </Text>
+              <TouchableOpacity
+                accessibilityRole="button"
+                onPress={onRestart}
+                className="mt-3 self-start rounded-full bg-primary px-5 py-2.5"
+              >
+                <Text className="text-sm font-bold text-primary-foreground">Start again</Text>
+              </TouchableOpacity>
             </View>
           )}
           <View
@@ -830,11 +812,11 @@ export const TrinityCoachSession = ({
               ) : null}
             </ScrollView>
             <View className="border-t border-border bg-surface-2 px-4 py-2.5">
-              <Text className="text-[11px] text-muted-foreground" numberOfLines={3}>{copy.hint[phase]}</Text>
+              <Text className="text-xs text-muted-foreground" numberOfLines={3}>{copy.hint[phase]}</Text>
             </View>
           </View>
 
-          <View className="mb-2" style={{ zIndex: 10, elevation: 10 }}>
+          {(cameraGranted || user?.persona === 'b2b_autism_user') && <View className="mb-2" style={{ zIndex: 10, elevation: 10 }}>
             <EmotionPanel
               active={active}
               cameraGranted={cameraGranted}
@@ -843,12 +825,11 @@ export const TrinityCoachSession = ({
               phase={phase}
               cameraRef={cameraRef}
               bridgeRef={bridgeRef}
-              onMetrics={setFaceMetrics}
+              onMetrics={handleFaceMetrics}
               onCameraReady={() => setCameraReady(true)}
             />
-          </View>
+          </View>}
         </>
-      )}
     </View>
   );
 };

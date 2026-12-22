@@ -16,12 +16,12 @@ export const MOCK_USERS: Record<UserPersona, UserProfile> = {
   'b2c_user': {
     id: 'user_1',
     persona: 'b2c_user',
-    name: 'Alex (B2C Pro)',
+    name: '', // the person's first name comes from AuthProvider
   },
   'b2b_autism_user': {
     id: 'user_2',
     persona: 'b2b_autism_user',
-    name: 'Sam (Autism Module)',
+    name: 'Sam',
     company: 'New Hope Clinic',
     autismProfile: {
       sensoryProfile: 'avoid',
@@ -32,7 +32,7 @@ export const MOCK_USERS: Record<UserPersona, UserProfile> = {
   'b2b_educator': {
     id: 'user_3',
     persona: 'b2b_educator',
-    name: 'Dr. Sarah (Educator)',
+    name: 'Dr. Sarah',
     company: 'New Hope Clinic',
   }
 };
