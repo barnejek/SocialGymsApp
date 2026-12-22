@@ -76,8 +76,6 @@ export const situationForTopic = (id: TopicId): Situation | null =>
 export interface ShareInput {
   topic: Topic;
   goldenRule: string | null;
-  /** Points gained between attempt 1 and 2. Only ever shared when positive. */
-  gain: number | null;
   /** Public web origin, e.g. "https://example.com". Empty = no link. */
   siteUrl: string;
 }
@@ -86,8 +84,6 @@ export interface SharePayload {
   /** Headline on the card. Generic for private topics. */
   headline: string;
   rule: string | null;
-  /** "+12 from first try to second", or null when there is nothing to celebrate. */
-  gainLabel: string | null;
   text: string;
   url: string;
 }
@@ -96,9 +92,9 @@ export interface SharePayload {
  * What leaves the app when someone taps Share. Privacy rules:
  *  - custom scenarios, speeches and dating topics are never named;
  *  - the scenario text and transcripts are never included;
- *  - scores are never included, only a positive gain.
+ *  - scores are never included, not even the gain between tries.
  */
-export const buildShare = ({ topic, goldenRule, gain, siteUrl }: ShareInput): SharePayload => {
+export const buildShare = ({ topic, goldenRule, siteUrl }: ShareInput): SharePayload => {
   const situation = situationForTopic(topic.id);
   const base = siteUrl.replace(/\/+$/, "");
   const path = situation ? `/practice/${situation.slug}` : "/";
@@ -110,7 +106,6 @@ export const buildShare = ({ topic, goldenRule, gain, siteUrl }: ShareInput): Sh
   return {
     headline,
     rule,
-    gainLabel: gain != null && gain > 0 ? `+${gain} from first try to second` : null,
     text: rule ? `${what} My takeaway: “${rule}”` : what,
     url: base ? `${base}${path}?utm_source=share` : "",
   };

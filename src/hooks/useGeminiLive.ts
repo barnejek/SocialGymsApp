@@ -7,24 +7,11 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Platform } from "react-native";
-import { AudioContext, AudioManager, type AudioBufferQueueSourceNode } from "react-native-audio-api";
+import { AudioContext, type AudioBufferQueueSourceNode } from "react-native-audio-api";
 import { Buffer } from "buffer";
+import { createVoiceGate, meterLevel } from "../lib/micLevel";
+import { closeMicStream, measureFrame, openMicStream } from "../lib/micStream";
 import { normalizeTranscript } from "../lib/speech";
-
-// Native module — unavailable in Expo Go / web. Soft-require so Metro can still bundle.
-let LiveAudioStream: {
-  init: (opts: Record<string, unknown>) => void;
-  on: (event: "data", cb: (data: string) => void) => void;
-  start: () => void;
-  stop: () => void;
-} | null = null;
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  LiveAudioStream = require("react-native-live-audio-stream").default;
-} catch {
-  LiveAudioStream = null;
-}
 
 export type GeminiLiveStatus = "disconnected" | "connecting" | "connected";
 
@@ -83,6 +70,9 @@ function decodePcm16ToFloat32(b64: string): Float32Array {
   return f32;
 }
 
+/** Connecting or open: a newer request already owns the connection. */
+const socketAlive = (ws: WebSocket | null) => ws != null && ws.readyState <= WebSocket.OPEN;
+
 export function useGeminiLive(apiKey: string) {
   const [status, setStatus] = useState<{ value: GeminiLiveStatus }>({ value: "disconnected" });
   const [messages, setMessages] = useState<GeminiMessage[]>([]);
@@ -104,6 +94,10 @@ export function useGeminiLive(apiKey: string) {
   // Mic frames always target the current open socket (retargeted on phase reconnect).
   const wsTargetRef = useRef<WebSocket | null>(null);
   const micStartedRef = useRef(false);
+  /** Live input level (0–1) and when a voice was last heard. Refs: read on a timer, never re-render per frame. */
+  const micLevelRef = useRef(0);
+  const lastVoiceAtRef = useRef(0);
+  const voiceGateRef = useRef(createVoiceGate());
 
   const playCtxRef = useRef<AudioContext | null>(null);
   const queueRef = useRef<AudioBufferQueueSourceNode | null>(null);
@@ -127,6 +121,10 @@ export function useGeminiLive(apiKey: string) {
   const reconnectAttemptsRef = useRef(0);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectRef = useRef<() => void>(() => {});
+  /** Schedules the next reconnect, or gives up and reports "disconnected". */
+  const recoverRef = useRef<(code?: number) => void>(() => {});
+  /** A turn that had no open socket to go to; sent as soon as one opens. */
+  const pendingTextRef = useRef<string | null>(null);
 
   // ── Playback (PCM-16 @ 24 kHz → AudioBufferQueueSourceNode) ────────────────
 
@@ -392,6 +390,7 @@ export function useGeminiLive(apiKey: string) {
               const heard: string = data?.serverContent?.inputTranscription?.text ?? "";
               if (heard) {
                 lastHeardAtRef.current = Date.now();
+                lastVoiceAtRef.current = Date.now();
                 currentUserTranscriptRef.current += heard;
                 setLastUserMessage(currentUserTranscriptRef.current);
               }
@@ -433,6 +432,7 @@ export function useGeminiLive(apiKey: string) {
 
             const inText: string = data?.serverContent?.inputTranscription?.text ?? "";
             if (inText) {
+              lastVoiceAtRef.current = Date.now();
               currentUserTranscriptRef.current += inText;
               setLastUserMessage(currentUserTranscriptRef.current);
             }
@@ -459,27 +459,19 @@ export function useGeminiLive(apiKey: string) {
           }
         };
 
-        ws.onerror = () => {
-          if (!reconnectingRef.current) setStatus({ value: "disconnected" });
-          settle(null);
-        };
+        // React Native follows `error` with `close`; recovery lives there.
+        ws.onerror = () => {};
 
         ws.onclose = (evt) => {
-          if (reconnectingRef.current || destroyedRef.current) return;
-
-          if (evt.code !== 1000 && reconnectAttemptsRef.current < MAX_RECONNECTS) {
-            const attempt = reconnectAttemptsRef.current + 1;
-            const delay = Math.min(400 * 2 ** reconnectAttemptsRef.current, 4000);
-            console.warn(
-              `[useGeminiLive] socket closed (code ${evt.code}); reconnecting — attempt ${attempt}/${MAX_RECONNECTS} in ${delay}ms`
-            );
-            setStatus({ value: "connecting" });
-            if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-            reconnectTimerRef.current = setTimeout(() => reconnectRef.current(), delay);
-            return;
-          }
-
-          setStatus({ value: "disconnected" });
+          // Teardown, or a socket we already replaced (phase change) — nothing to do.
+          if (destroyedRef.current || wsRef.current !== ws) { settle(null); return; }
+          // Closed before it was ready (refused, or rejected right after opening):
+          // whoever is waiting on openWs() decides what happens next.
+          const callerWaits = !settled && reconnectingRef.current;
+          settle(null);
+          if (callerWaits) return;
+          if (evt.code === 1000) setStatus({ value: "disconnected" });
+          else recoverRef.current(evt.code);
         };
       }),
     [apiKey, scheduleAudio, flushPlayback, startReveal, stopReveal, startListenRotation, stopListenRotation]
@@ -488,53 +480,21 @@ export function useGeminiLive(apiKey: string) {
   // ── Microphone ─────────────────────────────────────────────────────────────
 
   const setupMic = useCallback(async (_ws: WebSocket) => {
-    if (!LiveAudioStream) {
-      console.warn(
-        "[useGeminiLive] react-native-live-audio-stream unavailable — use a dev client (expo run:android / run:ios)."
-      );
-      return;
-    }
     if (micStartedRef.current) return;
-
-    // ECHO CANCELLATION — without it the mic hears the coach through the
-    // speaker, Gemini's VAD scores that as the user talking, and the coach
-    // barges in on itself and restarts its turn, forever. The web hook gets
-    // this free via getUserMedia({ echoCancellation: true }); native has to ask
-    // for it explicitly, per platform.
-    if (Platform.OS === "ios") {
-      // `voiceChat` mode puts AVAudioSession on the VPIO (voice-processing)
-      // path, which is what actually enables AEC + noise suppression on iOS.
-      AudioManager.setAudioSessionOptions({
-        iosCategory: "playAndRecord",
-        iosMode: "voiceChat",
-        iosOptions: ["defaultToSpeaker", "allowBluetoothHFP"],
-      });
-    }
-
-    LiveAudioStream.init({
-      sampleRate: 16000,
-      channels: 1,
-      bitsPerSample: 16,
-      // 6 = VOICE_RECOGNITION. Briefly tried 7 (VOICE_COMMUNICATION) to get
-      // Android's hardware AEC — it swallowed the user's speech entirely.
-      // Android only wires the echo canceller's reference signal correctly when
-      // the whole AudioManager is in MODE_IN_COMMUNICATION; we play through a
-      // normal media AudioContext, so the canceller had no valid reference and
-      // suppressed the near-end voice as if it were echo. Echo is handled by
-      // half-duplex gating below instead, which needs no platform cooperation.
-      audioSource: 6,
-      bufferSize: 2048,
-    });
-
-    LiveAudioStream.on("data", (data: string) => {
-      const target = wsTargetRef.current;
-      if (isMutedRef.current || !target || target.readyState !== WebSocket.OPEN) return;
+    micStartedRef.current = openMicStream((data: string) => {
+      if (isMutedRef.current) { micLevelRef.current = 0; return; }
       // HALF-DUPLEX GATE — drop mic frames while the coach is audibly speaking.
       // Without AEC the mic hears the speaker, Gemini's VAD reads that as the
       // user talking, and the coach interrupts and restarts itself forever.
       // Cost: no barge-in on mobile (you can't cut the coach off mid-sentence).
       // Set HALF_DUPLEX_TAIL_MS = 0 / remove this block to restore barge-in.
-      if (Date.now() < coachAudibleUntilRef.current) return;
+      if (Date.now() < coachAudibleUntilRef.current) { micLevelRef.current = 0; return; }
+      const { rms, ms } = measureFrame(data);
+      micLevelRef.current = meterLevel(rms);
+      if (voiceGateRef.current.push(rms, ms)) lastVoiceAtRef.current = Date.now();
+
+      const target = wsTargetRef.current;
+      if (!target || target.readyState !== WebSocket.OPEN) return;
       target.send(
         JSON.stringify({
           realtimeInput: {
@@ -546,9 +506,6 @@ export function useGeminiLive(apiKey: string) {
         })
       );
     });
-
-    LiveAudioStream.start();
-    micStartedRef.current = true;
   }, []);
 
   const retargetMic = useCallback((ws: WebSocket) => {
@@ -571,13 +528,28 @@ export function useGeminiLive(apiKey: string) {
     }
     const ws = await openWs(lastSystemPromptRef.current, lastOptionsRef.current);
     reconnectingRef.current = false;
-    if (!ws) {
+    if (destroyedRef.current) return;
+    if (!ws) { if (!socketAlive(wsRef.current)) recoverRef.current(); return; }
+    if (micStartedRef.current) retargetMic(ws);
+    else await setupMic(ws);
+    if (pendingTextRef.current) {
+      ws.send(JSON.stringify({ realtimeInput: { text: pendingTextRef.current } }));
+      pendingTextRef.current = null;
+    }
+  }, [openWs, retargetMic, setupMic]);
+
+  const recover = useCallback((code?: number) => {
+    if (reconnectAttemptsRef.current >= MAX_RECONNECTS) {
+      console.warn(`[useGeminiLive] connection lost (code ${code ?? "none"}); out of retries`);
       setStatus({ value: "disconnected" });
       return;
     }
-    if (micStartedRef.current) retargetMic(ws);
-    else await setupMic(ws);
-  }, [openWs, retargetMic, setupMic]);
+    const delay = Math.min(400 * 2 ** reconnectAttemptsRef.current, 4000);
+    setStatus({ value: "connecting" });
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = setTimeout(() => reconnectRef.current(), delay);
+  }, []);
+  useEffect(() => { recoverRef.current = recover; }, [recover]);
 
   useEffect(() => {
     reconnectRef.current = reconnect;
@@ -594,9 +566,9 @@ export function useGeminiLive(apiKey: string) {
       scheduleEndRef.current = 0;
 
       const ws = await openWs(systemPrompt, options);
-      // Throw instead of returning silently so the session UI can surface the
-      // failure (engine error banner) rather than showing a dead coach.
-      if (!ws) throw new Error("Gemini Live connection failed");
+      // Retries are already running; if they all fail, the status turns
+      // "disconnected" and the session shows its banner.
+      if (!ws) return;
       await setupMic(ws);
     },
     [openWs, setupMic]
@@ -608,12 +580,8 @@ export function useGeminiLive(apiKey: string) {
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
     reconnectAttemptsRef.current = 0;
 
-    if (micStartedRef.current && LiveAudioStream) {
-      try {
-        LiveAudioStream.stop();
-      } catch {
-        // ignore
-      }
+    if (micStartedRef.current) {
+      closeMicStream();
       micStartedRef.current = false;
     }
 
@@ -652,6 +620,8 @@ export function useGeminiLive(apiKey: string) {
       if (destroyedRef.current) return;
       reconnectingRef.current = true;
       reconnectAttemptsRef.current = 0;
+      pendingTextRef.current = null;
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
 
       wsRef.current?.close();
       wsRef.current = null;
@@ -659,15 +629,23 @@ export function useGeminiLive(apiKey: string) {
       const ws = await openWs(systemPrompt, options);
       reconnectingRef.current = false;
 
-      if (!ws) return;
+      if (destroyedRef.current) return;
+      if (!ws) { if (!socketAlive(wsRef.current)) recoverRef.current(); return; }
       retargetMic(ws);
     },
     [openWs, retargetMic]
   );
 
+  /** One more round of reconnect attempts, after the automatic ones ran out. */
+  const retryConnection = useCallback(() => {
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    reconnectAttemptsRef.current = 0;
+    void reconnectRef.current();
+  }, []);
+
   const sendText = useCallback((text: string) => {
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) { pendingTextRef.current = text; return; }
     ws.send(JSON.stringify({ realtimeInput: { text } }));
   }, []);
 
@@ -720,9 +698,12 @@ export function useGeminiLive(apiKey: string) {
     isPlaying,
     lastUserMessage,
     liveAssistantText,
+    micLevelRef,
+    lastVoiceAtRef,
     connect,
     disconnect,
     updateSystemPrompt,
+    retryConnection,
     sendText,
     sendContext,
     takePendingUserTranscript,

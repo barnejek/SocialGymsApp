@@ -104,6 +104,42 @@ export const advanceOnTimerEnd = (phase: TrinityPhase): PhaseAdvance | null => {
   }
 };
 
+// ── Ending early ─────────────────────────────────────────────────────────────
+
+export interface ExitPrompt {
+  title: string;
+  body: string;
+  confirm: string;
+  /** Nothing to show yet: leave the session instead of opening the results. */
+  leaves: boolean;
+}
+
+/** What to ask before a session is cut short. `spoke` = said something in a scored try. */
+export const exitPrompt = (phase: TrinityPhase, spoke: boolean): ExitPrompt => {
+  if (!spoke) {
+    return {
+      title: "Leave this session?",
+      body: "You haven't finished a try yet, so there's nothing to score.",
+      confirm: "Leave",
+      leaves: true,
+    };
+  }
+  if (phase === "phase-2-convo-1" || phase === "phase-6-final" || phase === "scoring") {
+    return {
+      title: "Finish now?",
+      body: "You'll go straight to your results, based on what you've said so far.",
+      confirm: "Finish",
+      leaves: false,
+    };
+  }
+  return {
+    title: "Finish early?",
+    body: "Alex will skip to a short debrief, then you'll see your results.",
+    confirm: "Finish",
+    leaves: false,
+  };
+};
+
 // ── Hard time-caps for the untimed phases ────────────────────────────────────
 // Reliability guarantee: even if a sentinel is never detected, the session
 // advances on schedule. Durations scale with lesson length (5→1×, 10→2×, 15→3×).

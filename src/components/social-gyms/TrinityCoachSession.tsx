@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Animated } from 'react-native';
+import { Alert, View, Text, ScrollView, TouchableOpacity, Animated } from 'react-native';
 import { Image } from 'expo-image';
 import { Mic, MicOff, PhoneOff, Check } from 'lucide-react-native';
 import type { CameraView } from 'expo-camera';
@@ -10,7 +10,6 @@ import { useFaceCapture } from '../../hooks/useFaceCapture';
 import { useGeminiLive } from '../../hooks/useGeminiLive';
 import { useSessionTimer } from '../../hooks/useSessionTimer';
 import {
-  NEUTRAL_METRICS,
   averageMetrics,
   describeCameraRead,
   metricsToPresence,
@@ -28,6 +27,7 @@ import {
   KICKOFF_REVERSAL,
   KICKOFF_WRAP_EARLY,
   detectGoldenRule,
+  exitPrompt,
   extractGoldenRule,
   hasUserSpeech,
 } from '../../lib/phaseMachine';
@@ -57,11 +57,15 @@ import {
 } from '../../lib/speech';
 import { fetchGroundedTechnique } from '../../lib/rag';
 import { applyDifficulty, type DifficultyLevel, type Topic } from '../../lib/topics';
+import { MIC_NUDGE_TEXT, micNudge, type MicNudge } from '../../lib/micLevel';
 import { COLORS } from '../../constants/colors';
 
 // No dummy fallback: a missing key must be visible, not silently produce a
 // dead WebSocket.
 const GEMINI_API_KEY = process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '';
+
+/** A camera read older than this no longer describes the person. */
+const FACE_STALE_MS = 15_000;
 
 interface Props {
   topic: Topic;
@@ -71,6 +75,10 @@ interface Props {
   onComplete: (r: SessionResult) => void;
   /** Start over after the connection died for good. */
   onRestart: () => void;
+  /** Left before saying anything: nothing to show, go back. */
+  onLeave: () => void;
+  /** Goes up by one each time Android's Back is pressed mid-session. */
+  exitRequest: number;
   /** Gamification persona-hardening: appended to every phase system prompt. */
   difficulty?: DifficultyLevel;
   /**
@@ -95,6 +103,8 @@ export const TrinityCoachSession = ({
   cameraGranted,
   onComplete,
   onRestart,
+  onLeave,
+  exitRequest,
   difficulty = 'base',
   skipScoring = false,
 }: Props) => {
@@ -105,8 +115,17 @@ export const TrinityCoachSession = ({
   const phaseRef = useRef(phase);
   useEffect(() => { phaseRef.current = phase; }, [phase]);
 
+  // Child sessions keep a predictable exit and get no prompts to speak: long
+  // silences are fine there (see the autism-mode doctrine in CLAUDE.md).
+  const isChild = user?.persona === 'b2b_autism_user';
+
+  // ── Clock: stops while there's no connection or the exit question is open ──
+  const [exitOpen, setExitOpen] = useState(false);
+  const online = gemini.status.value === 'connected';
+  const paused = exitOpen || !online;
+
   const [faceMetrics, setFaceMetrics] = useState<EmotionMetrics | null>(null);
-  const fused = faceMetrics ?? NEUTRAL_METRICS;
+  const lastFaceAtRef = useRef(0);
 
   // Every face frame is banked under the phase it was captured in, so the
   // coach's feedback, the grader, and the results screen work from what
@@ -139,6 +158,7 @@ export const TrinityCoachSession = ({
 
   const handleFaceMetrics = useCallback((m: EmotionMetrics) => {
     setFaceMetrics(m);
+    lastFaceAtRef.current = Date.now();
     (samplesByPhaseRef.current[phaseRef.current] ??= []).push(m);
   }, []);
 
@@ -176,9 +196,9 @@ export const TrinityCoachSession = ({
   }, [attemptSamples]);
 
   const buildCtx = useCallback((): PhaseContext => {
-    // No frame yet (camera off, denied, or no face found) → no readout at all,
-    // so the coach can't comment on a face it never saw.
-    const f = faceMetricsRef.current;
+    // No recent frame (camera off, denied, or nobody in view) → no readout at
+    // all, so the coach can't comment on a face it isn't seeing.
+    const f = Date.now() - lastFaceAtRef.current < FACE_STALE_MS ? faceMetricsRef.current : null;
     return {
       topic: topicRef.current,
       scenarioFromCoach: scenarioRef.current,
@@ -264,8 +284,10 @@ export const TrinityCoachSession = ({
     [],
   );
 
+  const lastAdvanceRef = useRef<{ next: TrinityPhase; kickoff?: string } | null>(null);
   const advanceTo = useCallback(
     async (next: TrinityPhase, kickoffText?: string) => {
+      lastAdvanceRef.current = { next, kickoff: kickoffText };
       closeRound(phaseRef.current);
       setListenReady(false);
       setPhase(next);
@@ -438,7 +460,7 @@ export const TrinityCoachSession = ({
     if (takeFirstWordRef.current[p] == null) takeFirstWordRef.current[p] = Date.now() - 1000;
   }, [gemini.lastUserMessage]);
 
-  const timer = useSessionTimer(timerDuration, timed, handleTimerEnd);
+  const timer = useSessionTimer(timerDuration, timed, paused, handleTimerEnd);
 
   const startedRef = useRef(false);
   // Latest builders behind refs: `withGuardrails` changes identity whenever the
@@ -501,7 +523,7 @@ export const TrinityCoachSession = ({
       phaseRef.current !== 'scoring'
     ) {
       setEngineError(
-        'The connection dropped and didn’t come back. Check your internet, then start this session again.',
+        'The connection dropped and the clock is paused. Check your internet, then pick up where you left off.',
       );
     }
   }, [gemini.status]);
@@ -619,7 +641,7 @@ export const TrinityCoachSession = ({
 
   useEffect(() => {
     const capMs = sessionCapMs(topicRef.current, phase, lessonLength);
-    if (capMs == null) return;
+    if (capMs == null || paused) return;
     const capped = phase;
     const id = setTimeout(() => {
       if (advanceGuardRef.current[capped]) return;
@@ -633,27 +655,90 @@ export const TrinityCoachSession = ({
       }
     }, capMs);
     return () => clearTimeout(id);
-  }, [phase, lessonLength]);
+  }, [phase, lessonLength, paused]);
 
   useEffect(() => {
-    if (phase !== 'phase-6-final') return;
+    if (phase !== 'phase-6-final' || paused) return;
     const id = setTimeout(() => { void finalize(); }, FINAL_DEBRIEF_CAP_MS);
     return () => clearTimeout(id);
-  }, [phase, finalize]);
+  }, [phase, finalize, paused]);
 
   const scrollToEnd = useCallback(() => {
     requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
   }, []);
 
-  const onEndEarly = () => {
-    if (phase === 'phase-1-setup' || phase === 'phase-2-convo-1') {
-      void finalize();
-    } else if (phase === 'phase-6-final' || phase === 'scoring') {
+  /** Pick up where the connection was lost: same phase, same clock. */
+  const reconnect = () => {
+    setEngineError(null);
+    if (isListenOnlyPhase(topicRef.current, phase)) { gemini.retryConnection(); return; }
+    const last = lastAdvanceRef.current;
+    if (!last) { onRestart(); return; } // never got past the setup
+    void advanceTo(last.next, last.kickoff);
+  };
+
+  // ── Is the microphone working, and whose turn is it? ───────────────────────
+  // Read on a timer from refs, so audio frames never re-render the session.
+  const level = useRef(new Animated.Value(0)).current;
+  const [nudge, setNudge] = useState<MicNudge | null>(null);
+  const userTurn =
+    !isChild && !paused && !gemini.isPlaying && !takeEnding &&
+    (sessionIsTimedPhase(topic, phase) || (isListenOnlyPhase(topic, phase) && listenReady));
+  useEffect(() => {
+    const since = Date.now();
+    const id = setInterval(() => {
+      const g = geminiRef.current;
+      level.setValue(g.isMuted || g.isPlaying ? 0 : g.micLevelRef.current);
+      const heardAt = g.lastVoiceAtRef.current;
+      setNudge(micNudge({
+        userTurn,
+        muted: g.isMuted,
+        quietMs: Date.now() - Math.max(since, heardAt),
+        everHeard: heardAt > 0,
+        inTake: isListenOnlyPhase(topicRef.current, phase),
+      }));
+    }, 100);
+    return () => clearInterval(id);
+  }, [userTurn, phase, level]);
+
+  // ── End early ──────────────────────────────────────────────────────────────
+  const endNow = (leaves: boolean) => {
+    setExitOpen(false);
+    if (finalizeRanRef.current) return; // finished by itself while the question was open
+    if (leaves) {
+      finalizeRanRef.current = true;
+      gemini.disconnect();
+      onLeave();
+    } else if (!online || phase === 'phase-1-setup' || phase === 'phase-2-convo-1' || phase === 'phase-6-final') {
       void finalize();
     } else {
       queueOrAdvance('phase-6-final', KICKOFF_WRAP_EARLY);
     }
   };
+  // The alert outlives the render that opened it, so it reads the latest state.
+  const endNowRef = useRef(endNow);
+  useEffect(() => { endNowRef.current = endNow; });
+
+  const askToEnd = () => {
+    if (phase === 'scoring' || exitOpen) return;
+    if (isChild) { endNow(false); return; }
+    const spoke =
+      hasUserSpeech(attempt1Ref.current) || hasUserSpeech(attempt2Ref.current) ||
+      ((phase === 'phase-2-convo-1' || phase === 'phase-5-convo-2') && !!gemini.lastUserMessage);
+    const p = exitPrompt(phase, spoke);
+    setExitOpen(true);
+    Alert.alert(
+      p.title,
+      `${p.body} The clock is paused.`,
+      [
+        { text: p.confirm, style: 'destructive', onPress: () => endNowRef.current(p.leaves) },
+        { text: 'Keep going', style: 'cancel', onPress: () => setExitOpen(false) },
+      ],
+      { cancelable: true, onDismiss: () => setExitOpen(false) },
+    );
+  };
+  const askToEndRef = useRef(askToEnd);
+  useEffect(() => { askToEndRef.current = askToEnd; });
+  useEffect(() => { if (exitRequest > 0) askToEndRef.current(); }, [exitRequest]);
 
   if (!active) return null;
 
@@ -703,36 +788,34 @@ export const TrinityCoachSession = ({
             <Text className="text-xs text-muted-foreground" numberOfLines={1}>{copy.label[phase]}</Text>
           </View>
         </View>
-        <View className="flex-row items-center gap-2">
+        <View className="flex-row items-center gap-3">
           {timed && (
             <View className="rounded-full border border-border bg-muted px-3 py-1">
-              <Text className="text-sm font-semibold text-foreground">{timer.formatted}</Text>
+              <Text className="text-sm font-semibold text-foreground">{paused ? 'Paused' : timer.formatted}</Text>
             </View>
-          )}
-          {inTake && (
-            <TouchableOpacity
-              accessibilityLabel="Finish this take"
-              onPress={endTake}
-              disabled={takeEnding}
-              className={`flex-row items-center rounded-full border border-primary/60 bg-primary/10 px-3 py-1.5 ${takeEnding ? 'opacity-50' : ''}`}
-            >
-              <Check size={13} color={COLORS.primary} />
-              <Text className="text-xs font-semibold text-primary ml-1">Finish</Text>
-            </TouchableOpacity>
           )}
           <TouchableOpacity
             accessibilityLabel={gemini.isMuted ? 'Unmute' : 'Mute'}
             onPress={() => (gemini.isMuted ? gemini.unmute() : gemini.mute())}
-            className={`h-9 w-9 items-center justify-center rounded-full border ${
+            className={`h-11 w-11 items-center justify-center rounded-full border ${
               gemini.isMuted ? 'border-destructive/60 bg-destructive/10' : 'border-engagement/60 bg-engagement/10'
             }`}
           >
-            {gemini.isMuted ? <MicOff size={16} color={COLORS.destructive} /> : <Mic size={16} color={COLORS.engagement} />}
+            {/* Grows with the voice, so people can see they're being heard. */}
+            <Animated.View
+              pointerEvents="none"
+              style={{
+                position: 'absolute', width: 44, height: 44, borderRadius: 22, backgroundColor: COLORS.engagement,
+                opacity: level.interpolate({ inputRange: [0, 1], outputRange: [0, 0.35] }),
+                transform: [{ scale: level.interpolate({ inputRange: [0, 1], outputRange: [1, 1.45] }) }],
+              }}
+            />
+            {gemini.isMuted ? <MicOff size={20} color={COLORS.destructive} /> : <Mic size={20} color={COLORS.engagement} />}
           </TouchableOpacity>
           <TouchableOpacity
             accessibilityLabel="End session"
-            onPress={onEndEarly}
-            className="flex-row items-center rounded-full border border-border px-3 py-1.5"
+            onPress={askToEnd}
+            className="h-11 flex-row items-center rounded-full border border-border px-4"
           >
             <PhoneOff size={12} color={COLORS.mutedForeground} />
             <Text className="text-xs text-muted-foreground ml-1">End</Text>
@@ -746,13 +829,24 @@ export const TrinityCoachSession = ({
               <Text className="text-sm leading-relaxed" style={{ color: COLORS.destructive }}>
                 {engineError}
               </Text>
-              <TouchableOpacity
-                accessibilityRole="button"
-                onPress={onRestart}
-                className="mt-3 self-start rounded-full bg-primary px-5 py-2.5"
-              >
-                <Text className="text-sm font-bold text-primary-foreground">Start again</Text>
-              </TouchableOpacity>
+              <View className="mt-3 flex-row gap-2">
+                {phase !== 'phase-1-setup' && (
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    onPress={reconnect}
+                    className="h-11 justify-center rounded-full bg-primary px-5"
+                  >
+                    <Text className="text-sm font-bold text-primary-foreground">Reconnect</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  onPress={onRestart}
+                  className="h-11 justify-center rounded-full border border-border px-5"
+                >
+                  <Text className="text-sm font-semibold text-foreground">Start over</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           )}
           <View
@@ -812,7 +906,39 @@ export const TrinityCoachSession = ({
               ) : null}
             </ScrollView>
             <View className="border-t border-border bg-surface-2 px-4 py-2.5">
-              <Text className="text-xs text-muted-foreground" numberOfLines={3}>{copy.hint[phase]}</Text>
+              {nudge ? (
+                <View accessibilityLiveRegion="polite" className="flex-row items-center justify-between gap-3">
+                  <Text
+                    className="flex-1 text-sm font-medium"
+                    style={{ color: nudge === 'your-turn' ? COLORS.engagement : COLORS.primary }}
+                  >
+                    {MIC_NUDGE_TEXT[nudge]}
+                  </Text>
+                  {nudge === 'muted' && (
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      onPress={gemini.unmute}
+                      className="h-11 justify-center rounded-full border border-border px-5"
+                    >
+                      <Text className="text-sm font-semibold text-foreground">Unmute</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              ) : (
+                <Text className="text-xs text-muted-foreground" numberOfLines={3}>{copy.hint[phase]}</Text>
+              )}
+              {inTake && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Finish this take"
+                  onPress={endTake}
+                  disabled={takeEnding}
+                  className={`mt-2 h-11 flex-row items-center justify-center rounded-full border border-primary/60 ${takeEnding ? 'opacity-50' : ''}`}
+                >
+                  <Check size={16} color={COLORS.primary} />
+                  <Text className="ml-1.5 text-sm font-semibold text-primary">Finish take</Text>
+                </TouchableOpacity>
+              )}
             </View>
           </View>
 
@@ -820,9 +946,7 @@ export const TrinityCoachSession = ({
             <EmotionPanel
               active={active}
               cameraGranted={cameraGranted}
-              metrics={fused}
-              evi={gemini.status.value}
-              phase={phase}
+              lastFaceAtRef={lastFaceAtRef}
               cameraRef={cameraRef}
               bridgeRef={bridgeRef}
               onMetrics={handleFaceMetrics}

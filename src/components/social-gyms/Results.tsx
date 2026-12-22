@@ -217,7 +217,6 @@ export const Results = ({ result, onRepeat, onTryAnother, onRetryScore, retrying
     const p = buildShare({
       topic: result.topic,
       goldenRule: result.goldenRule,
-      gain: both && s ? overall2 - overall1 : null,
       siteUrl: WEB_URL,
     });
     // Android ignores `url`, so the link rides in the message on both platforms.

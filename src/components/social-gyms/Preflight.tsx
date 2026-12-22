@@ -5,11 +5,13 @@ import { requestRecordingPermissionsAsync } from 'expo-audio';
 import { ArrowLeft, Camera } from 'lucide-react-native';
 import { LESSON_LENGTHS, type LessonLength } from '../../lib/phases';
 import { COLORS } from '../../constants/colors';
+import { MicCheck } from './MicCheck';
 
 /**
  * The one screen between choosing a situation and talking (mirror of the web
  * PreflightCheck). Permissions are asked for here, on the tap that needs them,
- * after saying what they're for — not when the tab opens.
+ * after saying what they're for — not when the tab opens. A quick "say hello"
+ * then proves the microphone works and the session starts by itself.
  */
 
 interface Props {
@@ -32,6 +34,8 @@ export const Preflight = ({
   const [, requestCamera] = useCameraPermissions();
   const [asking, setAsking] = useState(false);
   const [micBlocked, setMicBlocked] = useState(false);
+  /** Set while the "say hello" check runs. */
+  const [check, setCheck] = useState<{ camera: boolean } | null>(null);
 
   const start = async () => {
     setAsking(true);
@@ -41,13 +45,22 @@ export const Preflight = ({
       setMicBlocked(false);
       // Camera is optional: a refusal never stops the session.
       const cam = camera ? await requestCamera().catch(() => null) : null;
-      onReady({ camera: cam?.granted === true });
+      setCheck({ camera: cam?.granted === true });
     } catch {
       setMicBlocked(true);
     } finally {
       setAsking(false);
     }
   };
+
+  if (check) {
+    return (
+      <ScrollView className="flex-1 px-6" contentContainerStyle={{ paddingTop: 24, paddingBottom: 48 }}>
+        <Text className="text-3xl font-bold text-foreground">{title}</Text>
+        <MicCheck onHeard={() => onReady(check)} onCancel={() => setCheck(null)} />
+      </ScrollView>
+    );
+  }
 
   return (
     <ScrollView className="flex-1 px-6" contentContainerStyle={{ paddingTop: 12, paddingBottom: 48 }}>
@@ -100,7 +113,7 @@ export const Preflight = ({
         <View className="mx-4 flex-1">
           <Text className="text-sm font-semibold text-foreground">Let Alex see how you come across</Text>
           <Text className="mt-1 text-sm leading-relaxed text-muted-foreground">
-            Optional. Video stays on this phone; only the read-out numbers reach your coach.
+            Off unless you turn it on. Video stays on this phone; only the read-out numbers reach your coach.
           </Text>
         </View>
         <Switch

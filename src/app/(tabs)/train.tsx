@@ -50,10 +50,12 @@ export default function Index() {
   const [stage, setStage] = useState<Stage>("setup");
   const [topicId, setTopicId] = useState<TopicId | null>(null);
   const [customText, setCustomText] = useState('');
-  const [wantCamera, setWantCamera] = useState(true);
+  const [wantCamera, setWantCamera] = useState(false);
   const [cameraOn, setCameraOn] = useState(false);
   // Bumped to fully remount the session for every run.
   const [sessionKey, setSessionKey] = useState(0);
+  /** Bumped when Back is pressed mid-session: the session asks before anything is lost. */
+  const [exitRequest, setExitRequest] = useState(0);
   const [rescoring, setRescoring] = useState(false);
   // Speech Lab brief survives across sessions so the next section is one tap away.
   const [speechBrief, setSpeechBrief] = useState<SpeechBrief>(DEFAULT_SPEECH_BRIEF);
@@ -160,6 +162,7 @@ export default function Index() {
   const startSession = ({ camera }: { camera: boolean }) => {
     setCameraOn(camera);
     setResult(null);
+    setExitRequest(0);
     setSessionKey((k) => k + 1);
     setStage('session');
   };
@@ -231,13 +234,14 @@ export default function Index() {
     const backAction = () => {
       if (stage === 'setup') return false; // Let router handle going back to Home
       if (stage === 'ready') backToSetup();
+      else if (stage === 'session' && !isChild) setExitRequest((n) => n + 1);
       else { setResult(null); setStage('ready'); }
       return true;
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, topicId, gymLaunch]);
+  }, [stage, topicId, gymLaunch, isChild]);
 
   const handleComplete = (r: SessionResult) => {
     setResult(r);
@@ -330,7 +334,9 @@ export default function Index() {
             difficulty={gamified ? gymCtx!.difficulty : 'base'}
             skipScoring={skipScoring}
             onComplete={handleComplete}
-            onRestart={() => setSessionKey((k) => k + 1)}
+            onRestart={() => { setExitRequest(0); setSessionKey((k) => k + 1); }}
+            onLeave={() => setStage('ready')}
+            exitRequest={exitRequest}
           />
         </View>
       )}
